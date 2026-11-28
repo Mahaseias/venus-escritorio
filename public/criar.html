@@ -12,6 +12,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#07060b;color:var(--in
 #rgl,#fgl{position:fixed;inset:0;width:100%;height:100%;display:block;outline:0;touch-action:none;transition:opacity .5s}
 .some{opacity:0;pointer-events:none}
 #rtag{position:fixed;left:0;top:0;pointer-events:none;background:rgba(20,17,31,.8);border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600;white-space:nowrap;transition:opacity .6s}
+#stage.catalogo~#rtag,body:has(#stage.catalogo) #rtag{display:none}
 #rtag i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;box-shadow:0 0 8px var(--ok)}
 .veil{position:fixed;inset:0;background:#07060b;pointer-events:none;transition:opacity 1.6s ease}
 .shade{position:fixed;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(7,6,11,0) 30%,rgba(7,6,11,.78) 62%,rgba(7,6,11,.94) 100%)}
@@ -157,6 +158,13 @@ a.go{text-decoration:none;display:inline-block}
   .cards.c3{grid-template-columns:repeat(3,minmax(150px,1fr));overflow-x:auto;padding-bottom:6px}.cards.c2{grid-template-columns:1fr 1fr}
   .top{padding:14px 16px}.prog{max-width:none}
 }
+/* retratos: sempre o personagem inteiro dentro do quadro, apoiado embaixo */
+.vc .foto,.sheet .foto,.foto{display:block}
+.vc .foto img,.sheet .foto img,.foto img{position:absolute;left:0;bottom:0;width:100%;height:95%;object-fit:contain;object-position:center bottom}
+.vc .foto.ultra{height:250px}
+.card img.inteira{object-fit:contain;background:#18130f}
+/* no celular o retrato ocupa o espaço que sobra no cartão: nome e botões nunca ficam cortados */
+@media(max-width:860px){.vc .foto,.vc .foto.ultra{height:auto;flex:1 1 0;min-height:110px}.sheet .foto.ultra{height:240px}}
 @media(prefers-reduced-motion:reduce){.turn,.turn.out,.chip,.ag{animation:none}.veil,.card,.go,.body{transition:none}.who i{animation:none}}
 </style>
 </head>
