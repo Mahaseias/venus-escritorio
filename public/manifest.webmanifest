@@ -1,0 +1,16 @@
+{
+  "name": "Escritório Venus",
+  "short_name": "Venus",
+  "description": "Escritório virtual da Venus Tecnologia: equipe, reuniões e aprovações.",
+  "start_url": "/?app=1",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#120c20",
+  "theme_color": "#120c20",
+  "lang": "pt-BR",
+  "icons": [
+    {"src": "/icone-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

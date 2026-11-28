@@ -329,7 +329,7 @@ function renderTaskBox(f){
   const form=h('form',{class:'prompt'},ta,h('div',{class:'prow'},msg,btn));
   form.onsubmit=async e=>{e.preventDefault();const texto=ta.value.trim();if(texto.length<3){msg.textContent='Descreva a tarefa.';return}
     btn.disabled=true;msg.textContent='Enviando…';
-    try{const r=await api('/api/tasks',{func:f.id,texto});ta.value='';msg.textContent=worker&&worker.online?'Tarefa enviada.':'Tarefa na fila. O worker do PC de casa ainda não está conectado.';log(`${me.nome} enviou uma tarefa para ${primeiro(f.nome)}`);loadTasks(f.id)}
+    try{const r=await api('/api/tasks',{func:f.id,texto});ta.value='';msg.textContent=worker&&worker.online?'Tarefa enviada.':'Tarefa na fila. O computador da Venus está desligado: ela roda na nuvem, só em texto, e a entrega aparece em Aprovações.';log(`${me.nome} enviou uma tarefa para ${primeiro(f.nome)}`);loadTasks(f.id)}
     catch(err){msg.textContent=err.message}btn.disabled=false};
   ta.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))form.requestSubmit()};
   sec.append(form,h('ul',{class:'tasks',id:'tlist'}));
@@ -536,6 +536,38 @@ async function openReunioes(){
     if(r.falas.length)card.append(h('details',{class:'more'},h('summary',{},'Ver o que cada um falou'),r.falas.map(f=>h('div',{class:'fala'},h('b',{},nomeDe(f.func)),h('span',{},f.texto)))));
     body.append(card)});
 }
+/* tudo que espera a sua decisão, num lugar só */
+const TIPO={proposta:'Proposta',entrega:'Entrega para revisar',agente:'Novo agente'};
+async function openAprovacoes(){
+  const body=showPanel('aprovacoes','Aprovações','Tudo que espera a sua decisão. Nada sai da Venus sem aprovação.');
+  body.append(h('p',{class:'muted small'},'Carregando…'));
+  let j;try{const r=await fetch('/api/aprovacoes',{cache:'no-store'});if(!r.ok)throw 0;j=await r.json()}catch{if(panel==='aprovacoes')body.replaceChildren(h('p',{class:'cerr'},'Não foi possível carregar.'));return}
+  if(panel!=='aprovacoes')return;body.replaceChildren();
+  body.append(h('p',{class:'muted small'},'Tarefas: '+(j.computador?'o computador da Venus está ligado e executa a fila.':j.nuvem?'rodando na nuvem (só texto), porque o computador da Venus está desligado.':'paradas: falta a chave da IA.')+(j.asaas==='ok'?' Asaas: conectado, só leitura.':j.asaas==='erro'?' Asaas: não respondeu na última leitura.':j.asaas==='lendo'?' Asaas: lendo…':'')));
+  if(!j.itens.length){body.append(h('p',{class:'muted'},'Nada esperando você agora.'));return}
+  const feito=(txt)=>{log(txt);poll(true);openAprovacoes()};
+  j.itens.forEach(it=>{
+    const txt=h('div',{class:'txt'},it.texto||''),row=h('div',{class:'prow'}),card=h('div',{class:'prop apr'},h('span',{class:'tag q'},TIPO[it.tipo]||it.tipo),h('b',{style:'display:block;margin-top:6px'},it.titulo),
+      h('span',{class:'muted small'},`${nomeDe(it.func)} · ${it.origem} · ${fmtDia(it.t)}`),txt);
+    if((it.texto||'').length>420)card.append(h('button',{class:'ghost sm',style:'margin-top:6px',onclick:e=>{const a=txt.classList.toggle('aberto');e.target.textContent=a?'Ver menos':'Ver tudo'}},'Ver tudo'));else txt.classList.add('aberto');
+    if(it.motivo)card.append(h('div',{class:'muted small',style:'margin-top:4px'},'Por quê: '+it.motivo));
+    const go=(url,dados,frase)=>async e=>{e.target.disabled=true;try{await api(url,dados);feito(frase)}catch(err){e.target.disabled=false;alert(err.message)}};
+    if(it.tipo==='proposta')row.append(h('button',{class:'ghost sm',onclick:go('/api/propostas',{reuniao:it.reuniao,proposta:it.id,acao:'recusar'},`${me.nome} recusou: ${it.titulo}`)},'Recusar'),
+      h('button',{class:'cta sm',onclick:go('/api/propostas',{reuniao:it.reuniao,proposta:it.id,acao:'aprovar'},`${me.nome} aprovou: ${it.titulo}`)},`Aprovar · vai para ${nomeDe(it.func)}`));
+    else if(it.tipo==='agente')row.append(h('button',{class:'ghost sm',onclick:go('/api/agentes',{id:it.id,acao:'recusar'},`${me.nome} recusou o agente: ${it.titulo}`)},'Recusar'),
+      h('button',{class:'cta sm',onclick:go('/api/agentes',{id:it.id,acao:'aprovar'},`${me.nome} aprovou o agente: ${it.titulo}`)},'Aprovar'));
+    else{
+      const nota=h('textarea',{placeholder:'O que precisa mudar? (só para Ajustar)','aria-label':'Ajuste pedido',hidden:true});
+      const copiar=h('button',{class:'ghost sm',onclick:async e=>{try{await navigator.clipboard.writeText(it.texto||'');e.target.textContent='Copiado'}catch{e.target.textContent='Selecione e copie'}}},'Copiar');
+      const aj=h('button',{class:'ghost sm',onclick:async e=>{if(nota.hidden){nota.hidden=false;nota.focus();e.target.textContent='Enviar ajuste';return}
+        if(nota.value.trim().length<3){nota.focus();return}e.target.disabled=true;try{await api('/api/tasks/revisao',{id:it.id,acao:'ajustar',nota:nota.value});feito(`${me.nome} pediu ajuste: ${it.titulo}`)}catch(err){e.target.disabled=false;alert(err.message)}}},'Ajustar');
+      if(it.pedido)card.append(h('details',{class:'more'},h('summary',{},'Ver o pedido'),h('div',{style:'white-space:pre-wrap',class:'muted small'},it.pedido)));
+      card.append(nota);
+      row.append(copiar,h('button',{class:'ghost sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'recusar'},`${me.nome} recusou a entrega: ${it.titulo}`)},'Recusar'),aj,
+        h('button',{class:'cta sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'aprovar'},`${me.nome} aprovou a entrega: ${it.titulo}`)},'Aprovar'));
+    }
+    card.append(row);body.append(card)});
+}
 async function openRecados(){
   const body=showPanel('recados','Recados da recepção','O que os visitantes deixaram com a Lívia.');
   let list;try{const r=await fetch('/api/recados',{cache:'no-store'});if(!r.ok)throw 0;list=await r.json()}catch{body.replaceChildren(h('p',{class:'cerr'},'Não foi possível carregar.'));return}
@@ -544,7 +576,7 @@ async function openRecados(){
   list.forEach(r=>{const b=r.visto?h('span',{class:'tag c'},'Visto'+(r.vistoPor?' por '+r.vistoPor:'')):h('button',{class:'cta sm',onclick:async()=>{try{await api('/api/recados/visto',{id:r.id});poll(true);openRecados()}catch(e){alert(e.message)}}},'Marcar como visto');
     body.append(h('div',{class:'card',style:'margin-top:10px'},h('h5',{},r.nome+(r.empresa?' · '+r.empresa:'')),h('span',{class:'muted small'},fmtDia(r.t)+' · '+(r.origem==='formulario'?'formulário':'conversa com a Lívia')),h('p',{},h('b',{},'Contato: '),r.contato),h('p',{},h('b',{},'Assunto: '),r.assunto),r.resumo?h('p',{style:'white-space:pre-wrap'},r.resumo):'',h('div',{class:'prow'},h('span',{}),b)))});
 }
-el('breun').onclick=()=>panel==='reunioes'?openFicha(null):openReunioes();el('brec').onclick=()=>panel==='recados'?openFicha(null):openRecados();
+el('bapr').onclick=()=>panel==='aprovacoes'?openFicha(null):openAprovacoes();el('breun').onclick=()=>panel==='reunioes'?openFicha(null):openReunioes();el('brec').onclick=()=>panel==='recados'?openFicha(null):openRecados();
 
 /* ---------- estúdio de personagens (só equipe) ---------- */
 let EST=null,estGlb=null,estOut=null,estPrev=null;
@@ -593,7 +625,7 @@ el('lform').onsubmit=async e=>{
 el('lcancel').onclick=()=>el('login').close();
 function renderWho(){
   const w=el('who');w.replaceChildren();
-  if(me){w.append(h('span',{class:'pill'},h('span',{class:'dot '+(worker&&worker.online?'on':'')}),worker&&worker.online?'Worker online':'Worker offline'),
+  if(me){w.append(h('span',{class:'pill'},h('span',{class:'dot '+(worker&&worker.online?'on':'')}),worker&&worker.online?'Computador ligado':'Tarefas na nuvem'),
     h('span',{class:'pill'},me.nome),h('button',{class:'ghost',onclick:async()=>{await api('/api/logout',{});me=null;tasksCache=[];openFicha(null);await poll(true);go('rec')}},'Sair'))}
 }
 
@@ -629,7 +661,7 @@ async function poll(once){
     const wasMe=!!me;me=real.logado;worker=real.worker||null;renderWho();
     if(!me&&place==='dentro')go('rec');
     if(wasMe!==!!me&&place==='rec')openReception();
-    const pd=real.pendencias||{};[['bprop',pd.propostas],['brecn',pd.recados]].forEach(([id,n])=>{el(id).hidden=!n;el(id).textContent=n||''});
+    const pd=real.pendencias||{};[['baprn',pd.aprovacoes],['bprop',pd.propostas],['brecn',pd.recados]].forEach(([id,n])=>{el(id).hidden=!n;el(id).textContent=n||''});
     if(real.reuniao&&!reuniaoOn)log(`Reunião em andamento: ${real.reuniao.nome}`);reuniaoOn=!!real.reuniao;
     if(wasMe!==!!me&&selected)renderTaskBox(funcById(selected)||{});
   }catch{if(connected)log('Conexão perdida');connected=false}

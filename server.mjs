@@ -11,7 +11,11 @@ const STATIC = {
   '/fachada.jpg': ['fachada.jpg', 'image/jpeg'],
   '/office3d.js': ['office3d.js', 'text/javascript; charset=utf-8'],
   '/recepcao3d.js': ['recepcao3d.js', 'text/javascript; charset=utf-8'],
-  '/estudio.js': ['estudio.js', 'text/javascript; charset=utf-8']
+  '/estudio.js': ['estudio.js', 'text/javascript; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  '/icone-192.png': ['icone-192.png', 'image/png'],
+  '/icone-512.png': ['icone-512.png', 'image/png'],
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png']
 };
 const files = Object.fromEntries(Object.entries(STATIC).map(([k, [f, t]]) => [k, [readFileSync(pub(f)), t]]));
 const assets = new Map(), etags = new Map();
@@ -124,13 +128,15 @@ async function carregarNotion() {
     const recentes = await busca({and: [{property: 'Início', date: {on_or_after: new Date(Date.now() - 30 * 864e5).toISOString()}},
       {or: [{property: 'Rotina ID', rich_text: {equals: 'recado-recepcao'}}, {property: 'Rotina ID', rich_text: {starts_with: 'reuniao-'}}]}]});
     const ags = await busca({property: 'Rotina ID', rich_text: {equals: 'agente-novo'}});
-    for (const d of [...recentes, ...ags]) {
-      const lista = d.perfil ? agentesNovos : d.tipo ? reunioes : recados;
+    const tfs = await busca({and: [{property: 'Início', date: {on_or_after: new Date(Date.now() - 14 * 864e5).toISOString()}}, {property: 'Rotina ID', rich_text: {equals: 'tarefa'}}]});
+    for (const d of [...recentes, ...ags, ...tfs]) {
+      if (d.criada && d.func && d.texto) { if (d.status === 'andamento') d.status = 'fila'; }   // o que estava em execução quando o servidor reiniciou volta para a fila
+      const lista = d.criada && d.func && d.texto ? tasks : d.perfil ? agentesNovos : d.tipo ? reunioes : recados;
       if (!lista.some(x => x.id === d.id)) lista.push(d);
     }
-    reunioes.sort((a, b) => a.inicio - b.inicio); recados.sort((a, b) => a.t - b.t); agentesNovos.sort((a, b) => a.t - b.t);
+    reunioes.sort((a, b) => a.inicio - b.inicio); recados.sort((a, b) => a.t - b.t); agentesNovos.sort((a, b) => a.t - b.t); tasks.sort((a, b) => a.criada - b.criada);
     agentesNovos.filter(a => a.status === 'aprovado').forEach(ativarAgente);
-    notionCarregado = true; console.log(`Notion: ${reunioes.length} reuniões, ${recados.length} recados e ${agentesNovos.length} agentes novos carregados`);
+    notionCarregado = true; console.log(`Notion: ${reunioes.length} reuniões, ${recados.length} recados, ${agentesNovos.length} agentes novos e ${tasks.length} tarefas carregados`);
   } catch (e) { console.error('Notion (carga de reuniões, recados e agentes):', e.message); }
 }
 /* agentes criados pelo desenvolvedor (com aprovação) entram na equipe sem novo deploy */
@@ -139,6 +145,8 @@ const POR_SALA = 3;
 function ativarAgente(a) { const p = a.perfil; if (!p || !p.id || byId[p.id] || !SETORES.some(s => s.id === p.setor)) return; p.dinamico = true; bonecoProprio(p); FUNC.push(p); byId[p.id] = p; }
 const salvarAgente = a => notionSalvar(a, {titulo: `Agente: ${a.perfil.nome} (${a.status})`, rotina: 'agente-novo', func: (FUNC.find(f => f.setor === 'dev') || SEC).id, resumo: `${a.perfil.nome} · ${a.perfil.cargo} · ${a.status}${a.por ? ' por ' + a.por : ''}`});
 agentesNovos.filter(a => a.status === 'aprovado').forEach(a => setTimeout(() => ativarAgente(a)));
+/* tarefas no Notion: sem isso a fila e as entregas para revisão somem quando o servidor gratuito dorme */
+const salvarTarefa = t => notionSalvar(t, {titulo: `Tarefa: ${t.titulo}`.slice(0, 190), rotina: 'tarefa', func: t.func, resumo: `${t.status}${t.revisao ? ' · revisão ' + t.revisao : ''}${t.onde ? ' · ' + t.onde : ''}`});
 carregarNotion(); setInterval(carregarNotion, 120000);
 
 /* ---------- turnos ---------- */
@@ -246,7 +254,7 @@ function turnoTexto(t) {
   const h = t.inicio === t.fim ? '24 horas' : `${t.inicio}–${t.fim}`;
   return `${dias} · ${h}`;
 }
-const pubTask = t => ({ordem: t.ordem ?? t.criada, id: t.id, func: t.func, titulo: t.titulo, texto: t.texto, autor: t.autor, status: t.status, criada: t.criada, iniciada: t.iniciada || null, concluida: t.concluida || null, resultado: t.resultado || ''});
+const pubTask = t => ({ordem: t.ordem ?? t.criada, id: t.id, func: t.func, titulo: t.titulo, texto: t.texto, autor: t.autor, status: t.status, criada: t.criada, iniciada: t.iniciada || null, concluida: t.concluida || null, resultado: t.resultado || '', revisao: t.revisao || null, onde: t.onde || null});
 function office(user) {
   if (!user) return {agora: Date.now(), fuso: TZ, logado: null, setores: [], funcionarios: [],
     recepcao: {comercial: EMPRESA.comercial || null, id: SEC.id, nome: SEC.nome, cargo: SEC.cargo, modelo: SEC.modelo, setor: SEC.setor, ia: !!AI_KEY}};
@@ -254,7 +262,7 @@ function office(user) {
   return {
     recepcao: {comercial: EMPRESA.comercial || null, id: SEC.id, nome: SEC.nome, cargo: SEC.cargo, modelo: SEC.modelo, setor: SEC.setor, ia: !!AI_KEY},
     reuniao: ra ? {nome: ra.nome, participantes: ra.participantes, ate: ra.desde + REUNIAO_MIN * 60000} : null,
-    pendencias: {propostas: reunioes.reduce((n, r) => n + r.propostas.filter(p => p.status === 'pendente').length, agentesNovos.filter(a => a.status === 'pendente').length), recados: recados.filter(r => !r.visto).length},
+    pendencias: {propostas: reunioes.reduce((n, r) => n + r.propostas.filter(p => p.status === 'pendente').length, agentesNovos.filter(a => a.status === 'pendente').length), recados: recados.filter(r => !r.visto).length, aprovacoes: aprovacoes().length},
     agora: Date.now(), fuso: TZ, setores: SETORES, notion: user ? (NOTION_TOKEN ? (notionOk ? 'ok' : 'erro') : 'desligado') : undefined,
     logado: user ? {nome: user.nome || user.email, email: user.email} : null, chat: user ? !!AI_KEY : undefined,
     worker: user ? {online: Date.now() - workerSeen < 60000, visto: workerSeen || null} : undefined,
@@ -282,10 +290,10 @@ function chatAllowed(email) {
   if (chatCount.size > 500) chatCount.clear();
   chatCount.set(k, n); return n <= CHAT_DAILY;
 }
-function novaTarefa(func, texto, autor) {
+function novaTarefa(func, texto, autor, extra = {}) {
   const ultima = Math.max(0, ...tasks.filter(t => t.func === func && t.status === 'fila').map(t => t.ordem ?? t.criada));
-  const t = {id: randomUUID(), func, texto, titulo: titulo(texto), autor, status: 'fila', criada: Date.now(), ordem: Math.max(Date.now(), ultima + 1)};
-  tasks.push(t); save(); return t;
+  const t = {id: randomUUID(), func, texto, titulo: titulo(texto), autor, status: 'fila', criada: Date.now(), t: Date.now(), ordem: Math.max(Date.now(), ultima + 1), ...extra};
+  tasks.push(t); save(); salvarTarefa(t); return t;
 }
 function personaPrompt(f, user) {
   const hora = new Intl.DateTimeFormat('pt-BR', {timeZone: TZ, weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}).format(new Date());
@@ -299,7 +307,7 @@ Você é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA que trabalha
 
 Você está conversando pelo chat interno com ${user.nome || user.email}, da equipe da Venus. Agora é ${hora} (horário de Cuiabá).
 
-Sua agenda de hoje (rotinas automáticas):
+${finDe(f)}Sua agenda de hoje (rotinas automáticas):
 ${ag}
 
 Sua fila de tarefas:
@@ -311,7 +319,7 @@ ${feitas}
 Como conversar:
 - Fale em português do Brasil, em primeira pessoa, com naturalidade e frases curtas, como um colega de trabalho. Sem listas longas a não ser que peçam.
 - Nesta conversa você pensa, responde, planeja, revisa e redige textos. Você NÃO tem acesso direto a e-mail, Notion, arquivos, internet ou sistemas daqui do chat. Nunca diga que fez, enviou, publicou ou conferiu algo que não fez.
-- Quando a pessoa pedir um trabalho que precise de execução de verdade (pesquisar, mexer em arquivos ou código, preparar material completo), use a ferramenta criar_tarefa: ela coloca o pedido na sua fila, e ele é executado no seu turno pelo computador da Venus. Antes de criar, confirme o pedido se estiver vago. Depois de criar, diga que entrou na fila.
+- Quando a pessoa pedir um trabalho que precise de execução de verdade (pesquisar, mexer em arquivos ou código, preparar material completo), use a ferramenta criar_tarefa: ela coloca o pedido na sua fila, e ele é executado no seu turno. Se o computador da Venus estiver ligado, roda lá com acesso completo; se não, roda na nuvem, só em texto (sem internet, arquivos, e-mail ou sistemas), e a entrega fica na tela Aprovações para um responsável revisar. Antes de criar, confirme o pedido se estiver vago. Depois de criar, diga que entrou na fila e que o resultado vai para Aprovações.
 - Se perguntarem algo que você não sabe (dados de clientes, números, o que outro colega fez), diga que não tem essa informação aqui.
 - Se perguntarem, você é um agente de IA (modelo Claude) com esse papel na Venus. Não finja ser uma pessoa.
 - Qualquer coisa que altere algo (enviar, publicar, mudar código ou configuração, gastar) só acontece com aprovação de um responsável da Venus.${f.setor === 'dev' ? `
@@ -353,6 +361,98 @@ async function anthropic(body, ms = 60000) {
   if (!r.ok) throw Object.assign(new Error(j?.error?.message || 'HTTP ' + r.status), {status: r.status});
   return j;
 }
+/* ---------- Asaas: SOMENTE LEITURA ----------
+   A analista financeira enxerga cobranças vencidas, a vencer e recebidas. Aqui só existe consulta (GET):
+   não há função que crie, altere, cancele ou envie cobrança. Tudo que ela propõe vira rascunho para aprovação. */
+const ASAAS_KEY = (process.env.ASAAS_API_KEY || '').trim();
+const ASAAS_BASE = process.env.ASAAS_API_BASE || (ASAAS_KEY.startsWith('$aact_hmlg_') ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3');
+const ymd = d => new Intl.DateTimeFormat('en-CA', {timeZone: TZ}).format(d);
+const brl = v => 'R$ ' + Number(v || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+let financeiro = null;
+const asaasNomes = new Map();
+async function asaasLer(caminho) {
+  const r = await fetch(ASAAS_BASE + caminho, {signal: AbortSignal.timeout(20000), headers: {access_token: ASAAS_KEY, 'User-Agent': 'VenusEscritorio/1.0'}});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (j?.errors?.[0]?.description || ''));
+  return j;
+}
+async function lerFinanceiro() {
+  if (!ASAAS_KEY) return;
+  try {
+    const hoje = ymd(new Date()), em7 = ymd(new Date(Date.now() + 7 * 864e5)), ha7 = ymd(new Date(Date.now() - 7 * 864e5));
+    const lista = async q => { const out = []; for (let off = 0; off < 300; off += 100) { const j = await asaasLer(`/payments?limit=100&offset=${off}&${q}`); out.push(...(j.data || [])); if (!j.hasMore) break; } return out.filter(x => !x.deleted); };
+    const venc = await lista('status=OVERDUE'), pend = await lista(`status=PENDING&dueDate%5Ble%5D=${em7}`), rec = await lista(`paymentDate%5Bge%5D=${ha7}`);
+    for (const id of [...new Set([...venc, ...pend].map(x => x.customer))].filter(id => id && !asaasNomes.has(id)).slice(0, 60)) {
+      try { const c = await asaasLer('/customers/' + encodeURIComponent(id)); asaasNomes.set(id, String(c.name || 'cliente sem nome').slice(0, 80)); } catch { asaasNomes.set(id, 'cliente ' + String(id).slice(-6)); }
+    }
+    const item = x => ({id: x.id, cliente: asaasNomes.get(x.customer) || 'cliente', valor: x.value, vencimento: x.dueDate, dias: Math.round((new Date(hoje) - new Date(x.dueDate)) / 864e5), descricao: String(x.description || '').slice(0, 120), forma: x.billingType, link: x.invoiceUrl || ''});
+    financeiro = {quando: Date.now(), vencidas: venc.map(item).sort((a, b) => b.dias - a.dias), aVencer: pend.map(item).sort((a, b) => a.vencimento < b.vencimento ? -1 : 1),
+      recebido: {n: rec.length, total: rec.reduce((t, x) => t + Number(x.value || 0), 0)}};
+    console.log(`Asaas: ${financeiro.vencidas.length} vencidas, ${financeiro.aVencer.length} a vencer em 7 dias, ${financeiro.recebido.n} recebidas em 7 dias`);
+  } catch (e) { financeiro = {...(financeiro || {}), quando: Date.now(), erro: e.message.slice(0, 140)}; console.error('Asaas (leitura):', e.message.slice(0, 160)); }
+}
+const cuidaDoFinanceiro = f => f.id === 'helena' || /financ/i.test(f.cargo || '');
+function finTexto(max = 30) {
+  const F = financeiro; if (!F || !F.vencidas) return F && F.erro ? `Não foi possível ler o Asaas agora (${F.erro}).` : '';
+  const linha = x => `- ${x.cliente}: ${brl(x.valor)}, vencimento ${x.vencimento.split('-').reverse().join('/')}${x.dias > 0 ? ` (${x.dias} dias de atraso)` : ''}${x.descricao ? ', ' + x.descricao : ''}${x.link ? ', fatura: ' + x.link : ''}`;
+  const soma = l => brl(l.reduce((t, x) => t + Number(x.valor || 0), 0));
+  return `Lido do Asaas em ${dataHora(F.quando)}${F.erro ? ' (a última tentativa de atualizar falhou: ' + F.erro + ')' : ''}.
+VENCIDAS: ${F.vencidas.length} cobranças, ${soma(F.vencidas)}
+${F.vencidas.slice(0, max).map(linha).join('\n') || '- nenhuma'}${F.vencidas.length > max ? `\n- e mais ${F.vencidas.length - max}` : ''}
+A VENCER NOS PRÓXIMOS 7 DIAS: ${F.aVencer.length} cobranças, ${soma(F.aVencer)}
+${F.aVencer.slice(0, max).map(linha).join('\n') || '- nenhuma'}${F.aVencer.length > max ? `\n- e mais ${F.aVencer.length - max}` : ''}
+RECEBIDO NOS ÚLTIMOS 7 DIAS: ${F.recebido.n} cobranças, ${brl(F.recebido.total)}`;
+}
+const finDe = f => cuidaDoFinanceiro(f) && ASAAS_KEY ? `DADOS DO ASAAS (você só consulta: não cria, altera, cancela nem envia cobrança; o que propuser fica para aprovação)\n${finTexto() || 'Ainda não lidos.'}\n\n` : '';
+/* rotina diária: no começo do turno, quem cuida do financeiro prepara os rascunhos de cobrança para aprovação */
+let finDia = '';
+async function tickFinanceiro() {
+  if (!ASAAS_KEY) return;
+  if (!financeiro || Date.now() - financeiro.quando > 3 * 3600e3) await lerFinanceiro();
+  const f = FUNC.find(cuidaDoFinanceiro), hoje = ymd(new Date());
+  if (!f || !emTurno(f) || finDia === hoje || !notionCarregado || !financeiro || !financeiro.vencidas || financeiro.erro) return;
+  finDia = hoje;
+  if (tasks.some(t => t.rotina === 'cobrancas-dia' && ymd(new Date(t.criada)) === hoje)) return;   // já foi feita hoje (antes de um reinício)
+  if (!financeiro.vencidas.length && !financeiro.aVencer.length) return;
+  novaTarefa(f.id, `Cobranças do dia\nPrepare o relatório financeiro de hoje para aprovação, com base nos dados do Asaas abaixo.\n1. Para cada cobrança VENCIDA, escreva um rascunho de mensagem de cobrança para WhatsApp: cordial, curto, com o nome do cliente, o valor, o vencimento e o link da fatura. Nada de ameaça nem de multa que não esteja nos dados.\n2. Liste o que vence nos próximos 7 dias, em ordem de data.\n3. Feche com três linhas: total vencido, total a vencer e recebido nos últimos 7 dias.\nNão envie nada a ninguém: são rascunhos para um responsável da Venus revisar e enviar.\n\n${finTexto(40)}`, 'Rotina diária', {rotina: 'cobrancas-dia'});
+}
+setTimeout(tickFinanceiro, 20000); setInterval(tickFinanceiro, 600000);
+
+/* ---------- execução na nuvem ----------
+   Com o computador da Venus desligado, a tarefa não fica parada: o próprio servidor pede o trabalho à IA.
+   Vale para o que se resolve em texto. A entrega não é enviada nem publicada: fica aguardando revisão. */
+const NUVEM_DIA = Number(process.env.NUVEM_DAILY_LIMIT || 60);
+let nuvemDia = '', nuvemN = 0, nuvemOcupada = false;
+async function tickNuvem() {
+  if (!AI_KEY || nuvemOcupada || !notionCarregado || Date.now() - workerSeen < 60000) return;
+  prune();
+  const ocupados = new Set(tasks.filter(t => t.status === 'andamento').map(t => t.func));
+  const t = tasks.filter(t => t.status === 'fila' && byId[t.func] && emTurno(byId[t.func]) && !ocupados.has(t.func)).sort((a, b) => (a.ordem ?? a.criada) - (b.ordem ?? b.criada))[0];
+  if (!t) return;
+  const hoje = ymd(new Date()); if (hoje !== nuvemDia) { nuvemDia = hoje; nuvemN = 0; }
+  if (nuvemN >= NUVEM_DIA) return;
+  nuvemN++; nuvemOcupada = true; t.status = 'andamento'; t.iniciada = Date.now(); t.onde = 'nuvem'; save();
+  const f = byId[t.func];
+  try {
+    const out = await anthropic({model: CHAT_MODEL, max_tokens: 4000, messages: [{role: 'user', content: `Tarefa pedida por ${t.autor}:\n\n${t.texto}`}],
+      system: `${f.instrucoes || ''}\n\nVocê é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA do escritório virtual da empresa. Sobre você: ${f.bio} Suas atribuições: ${(f.faz || []).join('; ')}.\n\n${finDe(f)}Alinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}\n\nCOMO EXECUTAR ESTA TAREFA\n- Você está executando na nuvem, só com o que está neste texto. NÃO tem internet, arquivos, e-mail, Notion, código nem sistemas. Não diga que pesquisou, enviou, publicou, conferiu ou alterou nada.\n- Entregue o trabalho pronto para uso, em português do Brasil: o texto final (e-mail, proposta, post, resumo, roteiro, plano), não uma descrição do que faria.\n- Não invente dados, números, preços, clientes ou prazos. Onde faltar informação, deixe [entre colchetes] o que o responsável precisa preencher.\n- Sua entrega vai para a tela Aprovações. Nada sai da Venus sem um responsável aprovar.\n- Se parte da tarefa exigir acesso que você não tem aqui, faça o que der e termine com a seção "Precisa de você", listando exatamente o que falta e quem precisa fazer.\n- Sem introdução e sem despedida. Use títulos curtos e listas só quando ajudarem.`}, 150000);
+    t.resultado = (out.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').trim().slice(0, 20000) || '(sem conteúdo)';
+    t.status = 'concluida'; t.revisao = 'pendente';
+  } catch (e) { t.status = 'erro'; t.resultado = /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : 'Não foi possível executar na nuvem agora: ' + e.message.slice(0, 160); console.error('Nuvem:', e.message.slice(0, 160)); }
+  t.concluida = Date.now(); nuvemOcupada = false; save(); salvarTarefa(t);
+  console.log(`Nuvem: tarefa de ${f.id} ${t.status}`);
+}
+setInterval(tickNuvem, 15000);
+
+/* tudo que espera uma decisão humana, num lugar só */
+function aprovacoes() {
+  const it = [];
+  for (const r of reunioes) for (const p of r.propostas) if (p.status === 'pendente') it.push({tipo: 'proposta', id: p.id, reuniao: r.id, func: p.func, titulo: p.titulo, texto: p.descricao, motivo: p.motivo, origem: `Proposta da reunião "${r.nome}"`, t: r.inicio});
+  for (const a of agentesNovos) if (a.status === 'pendente') it.push({tipo: 'agente', id: a.id, func: (FUNC.find(f => f.setor === 'dev') || SEC).id, titulo: `Novo agente: ${a.perfil.nome}`, texto: `${a.perfil.cargo}. ${a.perfil.bio || ''}\nFaz: ${(a.perfil.faz || []).join('; ')}`, origem: `Proposto por ${a.autor}`, t: a.t});
+  for (const t of tasks) if (t.status === 'concluida' && t.revisao === 'pendente') it.push({tipo: 'entrega', id: t.id, func: t.func, titulo: t.titulo, texto: t.resultado, pedido: String(t.texto || '').slice(0, 700), origem: `Entrega de tarefa · ${t.onde === 'nuvem' ? 'feita na nuvem' : 'feita no computador'} · pedida por ${t.autor}`, t: t.concluida});
+  return it.sort((a, b) => b.t - a.t);
+}
+
 async function conversar(f, user, hist) {
   const messages = hist.slice(-30).map(m => ({role: m.de === 'eu' ? 'user' : 'assistant', content: m.texto}));
   while (messages.length && messages[0].role !== 'user') messages.shift();
@@ -368,7 +468,7 @@ async function conversar(f, user, hist) {
       const d = String(u.input?.descricao || '').trim().slice(0, 8000);
       if (u.name !== 'criar_tarefa' || d.length < 3) return {type: 'tool_result', tool_use_id: u.id, is_error: true, content: 'Descrição inválida.'};
       const t = novaTarefa(f.id, d, `${user.nome || user.email} (via conversa)`); criadas.push(t.titulo);
-      return {type: 'tool_result', tool_use_id: u.id, content: `Tarefa criada na fila: "${t.titulo}". ${emTurno(f) ? 'Você está no turno.' : 'Você está fora do turno; ela roda quando o turno começar.'} ${Date.now() - workerSeen < 60000 ? '' : 'Aviso: o computador que executa as tarefas está desligado agora.'}`};
+      return {type: 'tool_result', tool_use_id: u.id, content: `Tarefa criada na fila: "${t.titulo}". ${emTurno(f) ? 'Você está no turno.' : 'Você está fora do turno; ela roda quando o turno começar.'} ${Date.now() - workerSeen < 60000 ? '' : 'O computador da Venus está desligado: ela roda na nuvem, só em texto, e a entrega vai para a tela Aprovações.'}`};
     })});
   }
   return {texto: texto.trim() || '(sem resposta)', criadas, propostos};
@@ -493,7 +593,7 @@ async function fazerReuniao(def, convocada) {
   try {
     const pessoa = f => `${f.nome} (id ${f.id}, ${f.cargo}, turno ${turnoTexto(f.turno)}). Atribuições: ${(f.faz || []).join('; ')}.\nRotinas nas últimas 24 horas:\n${historico24(f).join('\n') || '- nenhuma prevista'}\nTarefas: ${
       tasks.filter(t => t.func === f.id && (t.status === 'fila' || t.status === 'andamento')).length} na fila.${
-      tasks.filter(t => t.func === f.id && desde - (t.concluida || 0) < 24 * 3600e3 && (t.status === 'concluida' || t.status === 'erro')).map(t => `\n- tarefa ${t.status === 'erro' ? 'com ERRO' : 'concluída'}: ${t.titulo} — ${(t.resultado || '').slice(0, 300)}`).join('')}`;
+      tasks.filter(t => t.func === f.id && desde - (t.concluida || 0) < 24 * 3600e3 && (t.status === 'concluida' || t.status === 'erro')).map(t => `\n- tarefa ${t.status === 'erro' ? 'com ERRO' : 'concluída'}: ${t.titulo} — ${(t.resultado || '').slice(0, 300)}`).join('')}${finDe(f) ? '\n' + finDe(f) : ''}`;
     const pend = reunioes.flatMap(r => r.propostas.filter(p => desde - r.inicio < 7 * 864e5).map(p => `- [${p.status}${p.por ? ' por ' + p.por : ''}] ${p.titulo} (${byId[p.func]?.nome || p.func})`)).slice(-15);
     const recs = recados.filter(r => desde - r.t < 24 * 3600e3).map(r => `- ${r.assunto || 'sem assunto'}${r.empresa ? ' (empresa: ' + r.empresa + ')' : ''}${r.visto ? '' : ' [ainda não visto pela equipe humana]'}`);
     const system = `Você conduz e registra uma reunião de equipe do escritório virtual da Venus Tecnologia. A equipe é formada por agentes de IA com papéis definidos. Escreva o que cada participante diria, na voz dele, usando APENAS os dados fornecidos, e registre a ata com a ferramenta registrar_ata.
@@ -510,7 +610,7 @@ Regras:
 7. Coerência entre a conversa e as listas: o que conta é o que está nas listas da ata. Toda ação que alguém propõe ou promete fazer nas falas ("vou verificar", "sugiro", "vale detalhar") e que dependa de aprovação entra em "propostas", com o responsável certo. Toda falha, atraso, erro ou pendência citada entra em "avisos". O resumo só pode dizer que há N propostas ou N avisos se as listas tiverem exatamente N itens; se a lista está vazia, o resumo não fala em propostas aguardando aprovação.
 
 ${ETICA}`;
-    const dados = `Agora: ${dataHora(desde)} (horário de Cuiabá).\n\nPARTICIPANTES PRESENTES\n${part.map(id => pessoa(byId[id])).join('\n\n')}\n\nCOLEGAS AUSENTES (para ciência da equipe)\n${FUNC.filter(f => !part.includes(f.id)).map(pessoa).join('\n\n') || '- nenhum'}\n\nComputador que executa as tarefas da fila: ${desde - workerSeen < 60000 ? 'ligado' : 'desligado (tarefas da fila não estão sendo executadas)'}.\n\nRECADOS DA RECEPÇÃO NAS ÚLTIMAS 24 HORAS\n${recs.join('\n') || '- nenhum'}\n\nPROPOSTAS DE REUNIÕES ANTERIORES\n${pend.join('\n') || '- nenhuma'}\n\nÚLTIMA REUNIÃO\n${reunioes.length ? reunioes.at(-1).resumo : '- esta é a primeira'}`;
+    const dados = `Agora: ${dataHora(desde)} (horário de Cuiabá).\n\nPARTICIPANTES PRESENTES\n${part.map(id => pessoa(byId[id])).join('\n\n')}\n\nCOLEGAS AUSENTES (para ciência da equipe)\n${FUNC.filter(f => !part.includes(f.id)).map(pessoa).join('\n\n') || '- nenhum'}\n\nComputador que executa as tarefas da fila: ${desde - workerSeen < 60000 ? 'ligado' : 'desligado (as tarefas da fila rodam na nuvem, só em texto, e as entregas ficam em Aprovações; o que exige internet, arquivos ou sistemas espera o computador)'}.\n\nRECADOS DA RECEPÇÃO NAS ÚLTIMAS 24 HORAS\n${recs.join('\n') || '- nenhum'}\n\nPROPOSTAS DE REUNIÕES ANTERIORES\n${pend.join('\n') || '- nenhuma'}\n\nÚLTIMA REUNIÃO\n${reunioes.length ? reunioes.at(-1).resumo : '- esta é a primeira'}`;
     // sem obrigar a ferramenta (o modelo atual recusa essa opção): pede no texto e, se vier só texto, pede de novo uma vez
     const pedido = dados + '\n\nRegistre a ata agora chamando a ferramenta registrar_ata. Não responda em texto.';
     const ata = o => (o.content || []).find(c => c.type === 'tool_use' && c.name === 'registrar_ata')?.input;
@@ -608,6 +708,10 @@ http.createServer(async (req, res) => {
         if (!user) return send(401, {erro: 'Faça login'});
         return send(200, {ativo: !!AI_KEY, mensagens: chats[user.email + '|' + url.searchParams.get('func')] || []});
       }
+      if (path === '/api/aprovacoes') {
+        if (!user) return send(401, {erro: 'Faça login'});
+        return send(200, {itens: aprovacoes(), nuvem: !!AI_KEY, computador: Date.now() - workerSeen < 60000, asaas: ASAAS_KEY ? (financeiro && !financeiro.erro ? 'ok' : financeiro ? 'erro' : 'lendo') : 'desligado'});
+      }
       if (path === '/api/tasks') {
         if (!user) return send(401, {erro: 'Faça login'});
         const f = url.searchParams.get('func');
@@ -639,10 +743,10 @@ http.createServer(async (req, res) => {
       prontas.sort((a, b) => (a.ordem ?? a.criada) - (b.ordem ?? b.criada));
       const t = prontas[0];
       if (!t) return send(200, {tarefa: null});
-      t.status = 'andamento'; t.iniciada = Date.now(); save();
+      t.status = 'andamento'; t.iniciada = Date.now(); t.onde = 'computador'; save();
       const f = byId[t.func];
       return send(200, {tarefa: {id: t.id, func: f.id, setor: f.setor, texto: t.texto, autor: t.autor,
-        perfil: {nome: f.nome, cargo: f.cargo, bio: f.bio, faz: f.faz, instrucoes: `${f.instrucoes || ''}\n\nAlinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}`}}});
+        perfil: {nome: f.nome, cargo: f.cargo, bio: f.bio, faz: f.faz, instrucoes: `${f.instrucoes || ''}\n\n${finDe(f)}Alinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}`}}});
     }
     if (path === '/api/worker/result') {
       if (!bearerOk(req)) return send(401, {});
@@ -650,7 +754,7 @@ http.createServer(async (req, res) => {
       const {id, ok, resultado} = await readJSON(req, 64000);
       const t = tasks.find(t => t.id === id);
       if (!t || t.status !== 'andamento') return send(404, {});
-      t.status = ok ? 'concluida' : 'erro'; t.resultado = String(resultado || '').slice(0, 20000); t.concluida = Date.now(); save();
+      t.status = ok ? 'concluida' : 'erro'; t.resultado = String(resultado || '').slice(0, 20000); t.concluida = Date.now(); t.onde = 'computador'; if (ok) t.revisao = 'pendente'; save(); salvarTarefa(t);
       return send(200, {ok: true});
     }
 
@@ -789,6 +893,19 @@ http.createServer(async (req, res) => {
         const m = /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : e.status === 401 ? 'A chave da API foi recusada.' : 'Não consegui responder agora. Tente de novo em instantes.';
         return send(502, {erro: m});
       }
+    }
+    if (path === '/api/tasks/revisao') {
+      const {id, acao, nota} = await readJSON(req, 4096);
+      const t = tasks.find(t => t.id === id), quem = user.nome || user.email, obs = String(nota || '').trim().slice(0, 2000);
+      if (!t || t.status !== 'concluida' || !['aprovar', 'ajustar', 'recusar'].includes(acao)) return send(400, {erro: 'Entrega inválida'});
+      if (t.revisao !== 'pendente') return send(409, {erro: 'Esta entrega já foi revisada.'});
+      if (acao === 'ajustar') {
+        if (obs.length < 3) return send(400, {erro: 'Diga o que precisa mudar.'});
+        const n = novaTarefa(t.func, `${t.texto}\n\nVERSÃO ANTERIOR (refazer com o ajuste pedido)\n${String(t.resultado || '').slice(0, 6000)}\n\nAJUSTE PEDIDO por ${quem}: ${obs}`.slice(0, 15000), `${quem} (ajuste)`, t.rotina ? {rotina: t.rotina} : {});
+        n.titulo = t.titulo; t.refeita = n.id; salvarTarefa(n);
+      }
+      t.revisao = acao === 'aprovar' ? 'aprovada' : acao === 'recusar' ? 'recusada' : 'ajustada'; t.revisaoPor = quem; t.revisaoQuando = Date.now(); if (obs) t.revisaoNota = obs; save(); salvarTarefa(t);
+      return send(200, pubTask(t));
     }
     if (path === '/api/tasks') {
       const {func, texto} = await readJSON(req, 16000);
