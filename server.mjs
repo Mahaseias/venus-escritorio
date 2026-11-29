@@ -101,13 +101,14 @@ const nHead = () => ({'Authorization': 'Bearer ' + NOTION_TOKEN, 'Notion-Version
 const rt = (s, max = 40) => { s = String(s || ''); const out = []; for (let i = 0; i < s.length && out.length < max; i += 1900) out.push({type: 'text', text: {content: s.slice(i, i + 1900)}}); return out; };
 const filaNotion = new WeakMap();
 let notionGrava = null, notionCarregado = !NOTION_TOKEN || !NOTION_DB;
-function notionSalvar(reg, {titulo, rotina, func, resumo}) {
+function notionSalvar(reg, {titulo, rotina, func, resumo, extra}) {
   if (!NOTION_TOKEN || !NOTION_DB) return;
   const p = (filaNotion.get(reg) || Promise.resolve()).then(async () => {
     const {pg, ...dados} = reg;
     const properties = {'Dados': {rich_text: rt(JSON.stringify(dados))}, 'Resumo': {rich_text: rt(resumo, 3)}};
     if (!pg) Object.assign(properties, {'Rotina': {title: rt(titulo.slice(0, 200), 1)}, 'Rotina ID': {rich_text: rt(rotina, 1)}, 'Funcionário': {select: {name: func}}, 'Status': {select: {name: 'Concluída'}},
       'Início': {date: {start: new Date(reg.inicio || reg.t).toISOString()}}, 'Fim': {date: {start: new Date(reg.fim || reg.t).toISOString()}}});
+    if (extra) Object.assign(properties, extra);
     const r = await fetch(NAPI + (pg ? '/v1/pages/' + pg : '/v1/pages'), {method: pg ? 'PATCH' : 'POST', signal: AbortSignal.timeout(15000), headers: nHead(),
       body: JSON.stringify(pg ? {properties} : {parent: {database_id: NOTION_DB}, properties})});
     if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
@@ -129,6 +130,8 @@ async function carregarNotion() {
       {or: [{property: 'Rotina ID', rich_text: {equals: 'recado-recepcao'}}, {property: 'Rotina ID', rich_text: {starts_with: 'reuniao-'}}]}]});
     const ags = await busca({property: 'Rotina ID', rich_text: {equals: 'agente-novo'}});
     const tfs = await busca({and: [{property: 'Início', date: {on_or_after: new Date(Date.now() - 14 * 864e5).toISOString()}}, {property: 'Rotina ID', rich_text: {equals: 'tarefa'}}]});
+    const pn = await busca({property: 'Rotina ID', rich_text: {equals: 'painel-aprovacoes'}});
+    if (pn[0]) Object.assign(painelApr, {pg: pn[0].pg, vistos: pn[0].vistos || []});
     for (const d of [...recentes, ...ags, ...tfs]) {
       if (d.criada && d.func && d.texto) { if (d.status === 'andamento') d.status = 'fila'; }   // o que estava em execução quando o servidor reiniciou volta para a fila
       const lista = d.criada && d.func && d.texto ? tasks : d.perfil ? agentesNovos : d.tipo ? reunioes : recados;
@@ -146,6 +149,35 @@ function ativarAgente(a) { const p = a.perfil; if (!p || !p.id || byId[p.id] || 
 const salvarAgente = a => notionSalvar(a, {titulo: `Agente: ${a.perfil.nome} (${a.status})`, rotina: 'agente-novo', func: (FUNC.find(f => f.setor === 'dev') || SEC).id, resumo: `${a.perfil.nome} · ${a.perfil.cargo} · ${a.status}${a.por ? ' por ' + a.por : ''}`});
 agentesNovos.filter(a => a.status === 'aprovado').forEach(a => setTimeout(() => ativarAgente(a)));
 /* tarefas no Notion: sem isso a fila e as entregas para revisão somem quando o servidor gratuito dorme */
+/* ---------- depois do ok: execução fora do servidor ----------
+   O servidor não tem Outlook nem internet. Quando alguém toca em "Aprovar e executar", a tarefa é marcada no Notion
+   (coluna Execução = Pendente) e uma tarefa agendada do Claude, que tem esses acessos, executa e escreve o resultado.
+   A coluna Execução só é escrita aqui no momento da aprovação; depois disso quem mexe nela é o executor. */
+const painelApr = {id: 'painel-aprovacoes', t: Date.now(), n: 0, itens: [], vistos: []};
+async function tickExecucao() {
+  if (!NOTION_TOKEN || !NOTION_DB || !notionCarregado) return;
+  try {
+    if (tasks.some(t => t.execucao === 'pendente')) {
+      const r = await fetch(`${NAPI}/v1/databases/${NOTION_DB}/query`, {method: 'POST', signal: AbortSignal.timeout(15000), headers: nHead(), body: JSON.stringify({page_size: 50,
+        filter: {and: [{property: 'Rotina ID', rich_text: {equals: 'tarefa'}}, {or: [{property: 'Execução', select: {equals: 'Feita'}}, {property: 'Execução', select: {equals: 'Erro'}}]}]}})});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      for (const pg of (await r.json()).results) {
+        const t = tasks.find(t => t.pg === pg.id && t.execucao === 'pendente'); if (!t) continue;
+        t.execucao = pg.properties['Execução']?.select?.name === 'Feita' ? 'feita' : 'erro'; t.execQuando = Date.now();
+        t.execResultado = (pg.properties['Resultado da execução']?.rich_text || []).map(x => x.plain_text).join('').slice(0, 4000) || '(sem detalhes)';
+        save(); salvarTarefa(t); console.log(`Execução: tarefa de ${t.func} ${t.execucao}`);
+      }
+    }
+    // painel lido pelo executor para avisar no celular: a data (Fim) só muda quando aparece item NOVO
+    const it = aprovacoes(), ids = it.map(x => x.id), novos = ids.filter(id => !painelApr.vistos.includes(id));
+    if (novos.length || it.length !== painelApr.n || !painelApr.pg) {
+      Object.assign(painelApr, {n: it.length, itens: it.slice(0, 12).map(x => x.titulo), vistos: ids});
+      notionSalvar(painelApr, {titulo: 'Painel de aprovações', rotina: 'painel-aprovacoes', func: SEC.id, resumo: it.length ? `${it.length} esperando aprovação: ${it.slice(0, 6).map(x => x.titulo).join('; ')}`.slice(0, 1800) : 'Nada esperando aprovação.',
+        extra: novos.length ? {'Fim': {date: {start: new Date().toISOString()}}} : undefined});
+    }
+  } catch (e) { console.error('Execução (Notion):', e.message.slice(0, 160)); }
+}
+setTimeout(tickExecucao, 30000); setInterval(tickExecucao, 120000);
 const salvarTarefa = t => notionSalvar(t, {titulo: `Tarefa: ${t.titulo}`.slice(0, 190), rotina: 'tarefa', func: t.func, resumo: `${t.status}${t.revisao ? ' · revisão ' + t.revisao : ''}${t.onde ? ' · ' + t.onde : ''}`});
 carregarNotion(); setInterval(carregarNotion, 120000);
 
@@ -254,7 +286,7 @@ function turnoTexto(t) {
   const h = t.inicio === t.fim ? '24 horas' : `${t.inicio}–${t.fim}`;
   return `${dias} · ${h}`;
 }
-const pubTask = t => ({ordem: t.ordem ?? t.criada, id: t.id, func: t.func, titulo: t.titulo, texto: t.texto, autor: t.autor, status: t.status, criada: t.criada, iniciada: t.iniciada || null, concluida: t.concluida || null, resultado: t.resultado || '', revisao: t.revisao || null, onde: t.onde || null});
+const pubTask = t => ({ordem: t.ordem ?? t.criada, id: t.id, func: t.func, titulo: t.titulo, texto: t.texto, autor: t.autor, status: t.status, criada: t.criada, iniciada: t.iniciada || null, concluida: t.concluida || null, resultado: t.resultado || '', revisao: t.revisao || null, onde: t.onde || null, execucao: t.execucao || null, execResultado: t.execResultado || ''});
 function office(user) {
   if (!user) return {agora: Date.now(), fuso: TZ, logado: null, setores: [], funcionarios: [],
     recepcao: {comercial: EMPRESA.comercial || null, id: SEC.id, nome: SEC.nome, cargo: SEC.cargo, modelo: SEC.modelo, setor: SEC.setor, ia: !!AI_KEY}};
@@ -725,7 +757,7 @@ http.createServer(async (req, res) => {
       }
       if (path === '/api/aprovacoes') {
         if (!user) return send(401, {erro: 'Faça login'});
-        return send(200, {itens: aprovacoes(), nuvem: !!AI_KEY, computador: Date.now() - workerSeen < 60000, asaas: ASAAS_KEY ? (financeiro && !financeiro.erro ? 'ok' : financeiro ? 'erro' : 'lendo') : 'desligado'});
+        return send(200, {itens: aprovacoes(), execucoes: tasks.filter(t => t.execucao && Date.now() - (t.revisaoQuando || 0) < 72 * 3600e3).sort((a, b) => b.revisaoQuando - a.revisaoQuando).slice(0, 15).map(t => ({id: t.id, func: t.func, titulo: t.titulo, estado: t.execucao, resultado: t.execResultado || '', por: t.revisaoPor, t: t.revisaoQuando})), executor: !!(NOTION_TOKEN && NOTION_DB), nuvem: !!AI_KEY, computador: Date.now() - workerSeen < 60000, asaas: ASAAS_KEY ? (financeiro && !financeiro.erro ? 'ok' : financeiro ? 'erro' : 'lendo') : 'desligado'});
       }
       if (path === '/api/tasks') {
         if (!user) return send(401, {erro: 'Faça login'});
@@ -912,14 +944,20 @@ http.createServer(async (req, res) => {
     if (path === '/api/tasks/revisao') {
       const {id, acao, nota} = await readJSON(req, 4096);
       const t = tasks.find(t => t.id === id), quem = user.nome || user.email, obs = String(nota || '').trim().slice(0, 2000);
-      if (!t || t.status !== 'concluida' || !['aprovar', 'ajustar', 'recusar'].includes(acao)) return send(400, {erro: 'Entrega inválida'});
+      if (!t || t.status !== 'concluida' || !['aprovar', 'executar', 'ajustar', 'recusar'].includes(acao)) return send(400, {erro: 'Entrega inválida'});
       if (t.revisao !== 'pendente') return send(409, {erro: 'Esta entrega já foi revisada.'});
       if (acao === 'ajustar') {
         if (obs.length < 3) return send(400, {erro: 'Diga o que precisa mudar.'});
         const n = novaTarefa(t.func, `${t.texto}\n\nVERSÃO ANTERIOR (refazer com o ajuste pedido)\n${String(t.resultado || '').slice(0, 6000)}\n\nAJUSTE PEDIDO por ${quem}: ${obs}`.slice(0, 15000), `${quem} (ajuste)`, t.rotina ? {rotina: t.rotina} : {});
         n.titulo = t.titulo; t.refeita = n.id; salvarTarefa(n);
       }
-      t.revisao = acao === 'aprovar' ? 'aprovada' : acao === 'recusar' ? 'recusada' : 'ajustada'; t.revisaoPor = quem; t.revisaoQuando = Date.now(); if (obs) t.revisaoNota = obs; save(); salvarTarefa(t);
+      if (acao === 'executar' && (!NOTION_TOKEN || !NOTION_DB)) return send(400, {erro: 'A execução depende do Notion, que não está configurado.'});
+      t.revisao = acao === 'aprovar' || acao === 'executar' ? 'aprovada' : acao === 'recusar' ? 'recusada' : 'ajustada'; t.revisaoPor = quem; t.revisaoQuando = Date.now(); if (obs) t.revisaoNota = obs;
+      if (acao === 'executar') { t.execucao = 'pendente'; save();
+        notionSalvar(t, {titulo: `Tarefa: ${t.titulo}`.slice(0, 190), rotina: 'tarefa', func: t.func, resumo: 'concluida · aprovada · aguardando execução',
+          extra: {'Execução': {select: {name: 'Pendente'}}, 'Aprovado por': {rich_text: rt(quem, 1)}, 'Resultado da execução': {rich_text: []},
+            'Pedido': {rich_text: rt(`AGENTE: ${byId[t.func]?.nome || t.func} (${byId[t.func]?.cargo || ''})\nPEDIDO (feito por ${t.autor})\n${t.texto}\n\nENTREGA APROVADA por ${quem}${obs ? ' (observação: ' + obs + ')' : ''}\n${t.resultado}`, 12)}}});
+      } else { save(); salvarTarefa(t); }
       return send(200, pubTask(t));
     }
     if (path === '/api/tasks') {

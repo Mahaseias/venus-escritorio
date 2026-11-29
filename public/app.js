@@ -544,7 +544,10 @@ async function openAprovacoes(){
   let j;try{const r=await fetch('/api/aprovacoes',{cache:'no-store'});if(!r.ok)throw 0;j=await r.json()}catch{if(panel==='aprovacoes')body.replaceChildren(h('p',{class:'cerr'},'Não foi possível carregar.'));return}
   if(panel!=='aprovacoes')return;body.replaceChildren();
   body.append(h('p',{class:'muted small'},'Tarefas: '+(j.computador?'o computador da Venus está ligado e executa a fila.':j.nuvem?'rodando na nuvem (só texto), porque o computador da Venus está desligado.':'paradas: falta a chave da IA.')+(j.asaas==='ok'?' Asaas: conectado, só leitura.':j.asaas==='erro'?' Asaas: não respondeu na última leitura.':j.asaas==='lendo'?' Asaas: lendo…':'')));
-  if(!j.itens.length){body.append(h('p',{class:'muted'},'Nada esperando você agora.'));return}
+  const EST={pendente:['q','Na fila do executor'],feita:['r','Executada'],erro:['e','Não executada']};
+  const fim=()=>{if(!(j.execucoes||[]).length)return;body.append(h('h5',{style:'margin-top:18px'},'Depois do seu ok'),h('p',{class:'muted small'},'O executor roda de hora em hora, das 6h às 22h, e avisa no celular.'));
+    j.execucoes.forEach(x=>body.append(h('div',{class:'prop apr'},h('span',{class:'tag '+(EST[x.estado]||EST.pendente)[0]},(EST[x.estado]||EST.pendente)[1]),h('b',{style:'display:block;margin-top:6px'},x.titulo),h('span',{class:'muted small'},`${nomeDe(x.func)} · aprovada por ${x.por||'?'} · ${fmtDia(x.t)}`),x.resultado?h('div',{class:'txt aberto'},x.resultado):'')))};
+  if(!j.itens.length){body.append(h('p',{class:'muted'},'Nada esperando você agora.'));fim();return}
   const feito=(txt)=>{log(txt);poll(true);openAprovacoes()};
   j.itens.forEach(it=>{
     const txt=h('div',{class:'txt'},it.texto||''),row=h('div',{class:'prow'}),card=h('div',{class:'prop apr'},h('span',{class:'tag q'},TIPO[it.tipo]||it.tipo),h('b',{style:'display:block;margin-top:6px'},it.titulo),
@@ -564,9 +567,11 @@ async function openAprovacoes(){
       if(it.pedido)card.append(h('details',{class:'more'},h('summary',{},'Ver o pedido'),h('div',{style:'white-space:pre-wrap',class:'muted small'},it.pedido)));
       card.append(nota);
       row.append(copiar,h('button',{class:'ghost sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'recusar'},`${me.nome} recusou a entrega: ${it.titulo}`)},'Recusar'),aj,
-        h('button',{class:'cta sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'aprovar'},`${me.nome} aprovou a entrega: ${it.titulo}`)},'Aprovar'));
+        h('button',{class:'ghost sm',title:'Só marca como aprovada. Você mesmo usa o texto.',onclick:go('/api/tasks/revisao',{id:it.id,acao:'aprovar'},`${me.nome} aprovou a entrega: ${it.titulo}`)},'Aprovar'),
+        j.executor?h('button',{class:'cta sm',title:'Aprova e manda executar: enviar o e-mail, fazer a pesquisa ou o que a entrega pede.',onclick:e=>{if(confirm('Aprovar e executar?\n\nO executor vai fazer o que esta entrega pede (por exemplo, enviar o e-mail aos destinatários que estão no texto). Ele roda de hora em hora.'))go('/api/tasks/revisao',{id:it.id,acao:'executar'},`${me.nome} aprovou e mandou executar: ${it.titulo}`)(e)}},'Aprovar e executar'):'');
     }
     card.append(row);body.append(card)});
+  fim();
 }
 async function openRecados(){
   const body=showPanel('recados','Recados da recepção','O que os visitantes deixaram com a Lívia.');
