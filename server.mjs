@@ -307,7 +307,7 @@ Você é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA que trabalha
 
 Você está conversando pelo chat interno com ${user.nome || user.email}, da equipe da Venus. Agora é ${hora} (horário de Cuiabá).
 
-${finDe(f)}Sua agenda de hoje (rotinas automáticas):
+${finDe(f)}${f.coordena ? `EQUIPE QUE VOCÊ COORDENA (situação agora)\n${equipeParaCoordenar()}\n\nVocê não tem fila própria: use a ferramenta distribuir_tarefas para entregar o trabalho a quem executa. Onde estas instruções falarem em criar_tarefa, entenda distribuir_tarefas.\n\n` : ''}Sua agenda de hoje (rotinas automáticas):
 ${ag}
 
 Sua fila de tarefas:
@@ -332,6 +332,13 @@ ${ETICA}`;
 }
 const CHAT_TOOLS = [{name: 'criar_tarefa', description: 'Coloca uma tarefa na fila de trabalho deste funcionário para ser executada de verdade no turno dele. Use quando a pessoa pedir um trabalho que não dá para concluir só conversando.',
   input_schema: {type: 'object', properties: {descricao: {type: 'string', description: 'Pedido completo e autossuficiente, com todo o contexto necessário para executar sem esta conversa. A primeira linha é o título.'}}, required: ['descricao']}}];
+/* a coordenadora recebe os pedidos da equipe humana e entrega cada tarefa ao agente certo */
+const DISTRIBUIR_TOOL = () => ({name: 'distribuir_tarefas', description: 'Cria tarefas na fila de um ou mais agentes da equipe. Cada tarefa é executada no turno do agente e a entrega vai para a tela Aprovações. Use depois de entender o pedido.',
+  input_schema: {type: 'object', required: ['tarefas'], properties: {tarefas: {type: 'array', minItems: 1, maxItems: 8, items: {type: 'object', required: ['agente', 'descricao'], properties: {
+    agente: {type: 'string', enum: FUNC.filter(x => !x.coordena).map(x => x.id), description: 'Quem executa. ' + FUNC.filter(x => !x.coordena).map(x => `${x.id} = ${x.nome}, ${x.cargo}`).join('; ')},
+    descricao: {type: 'string', description: 'Pedido completo e autossuficiente: contexto, o que entregar, formato e limites. A primeira linha é o título. Quem executa não vê esta conversa.'}}}}}}});
+const equipeParaCoordenar = () => FUNC.filter(x => !x.coordena).map(x => { const fila = tasks.filter(t => t.func === x.id), n = st => fila.filter(t => t.status === st).length;
+  return `- ${x.nome} (id ${x.id}), ${x.cargo}. Faz: ${(x.faz || []).join('; ')}. Turno: ${turnoTexto(x.turno)}; agora ${emTurno(x) ? 'no turno' : 'fora do turno'}. Fila: ${n('fila')} esperando, ${n('andamento')} em andamento, ${fila.filter(t => t.status === 'concluida' && t.revisao === 'pendente').length} entregas esperando aprovação, ${fila.filter(t => t.status === 'erro' && Date.now() - (t.concluida || 0) < 864e5).length} com erro nas últimas 24 h.`; }).join('\n');
 const AGENTE_TOOL = () => ({name: 'propor_agente', description: 'Propõe a criação de um novo agente (funcionário de IA) no escritório. A proposta fica aguardando a aprovação de um responsável da Venus na tela Reuniões; só depois o agente aparece na equipe. Use quando alguém da equipe pedir um agente novo e o perfil já estiver combinado.',
   input_schema: {type: 'object', required: ['nome', 'cargo', 'setor', 'genero', 'turno_inicio', 'turno_fim', 'bio', 'faz', 'instrucoes'], properties: {
     nome: {type: 'string', description: 'Nome e sobrenome fictícios'}, cargo: {type: 'string'}, setor: {type: 'string', enum: SETORES.map(s => s.id), description: 'Sala onde trabalha. Cada sala comporta ' + POR_SALA + ' agentes.'},
@@ -458,13 +465,21 @@ async function conversar(f, user, hist) {
   while (messages.length && messages[0].role !== 'user') messages.shift();
   const criadas = [], propostos = []; let texto = '';
   for (let i = 0; i < 3; i++) {
-    const out = await anthropic({model: CHAT_MODEL, max_tokens: 1200, system: personaPrompt(f, user), tools: f.setor === 'dev' ? [...CHAT_TOOLS, AGENTE_TOOL()] : CHAT_TOOLS, messages});
+    const out = await anthropic({model: CHAT_MODEL, max_tokens: 1200, system: personaPrompt(f, user), tools: f.coordena ? [DISTRIBUIR_TOOL()] : f.setor === 'dev' ? [...CHAT_TOOLS, AGENTE_TOOL()] : CHAT_TOOLS, messages});
     texto += (out.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
     const uses = (out.content || []).filter(c => c.type === 'tool_use');
     if (out.stop_reason !== 'tool_use' || !uses.length) break;
     messages.push({role: 'assistant', content: out.content});
     messages.push({role: 'user', content: uses.map(u => {
       if (u.name === 'propor_agente' && f.setor === 'dev') { const r = proporAgente(u.input || {}, user); if (r.ok) propostos.push(r.nome); return {type: 'tool_result', tool_use_id: u.id, is_error: !r.ok, content: r.msg}; }
+      if (u.name === 'distribuir_tarefas' && f.coordena) {
+        const feitas = [], erros = [];
+        for (const x of (Array.isArray(u.input?.tarefas) ? u.input.tarefas : []).slice(0, 8)) { const alvo = byId[x?.agente], desc = String(x?.descricao || '').trim().slice(0, 8000);
+          if (!alvo || alvo.coordena || desc.length < 3) { erros.push(`"${String(x?.agente)}": agente ou descrição inválidos`); continue; }
+          const t = novaTarefa(alvo.id, desc, `${user.nome || user.email} (via ${f.nome.split(' ')[0]})`); criadas.push(`${alvo.nome.split(' ')[0]}: ${t.titulo}`);
+          feitas.push(`${alvo.nome}: "${t.titulo}" (${emTurno(alvo) ? 'no turno, começa em instantes' : 'fora do turno, roda quando o turno começar'})`); }
+        return {type: 'tool_result', tool_use_id: u.id, is_error: !feitas.length, content: `${feitas.length ? 'Distribuído:\n' + feitas.join('\n') : 'Nada foi distribuído.'}${erros.length ? '\nNão distribuído: ' + erros.join('; ') : ''}\n${Date.now() - workerSeen < 60000 ? 'O computador da Venus está ligado e executa com acesso completo.' : 'O computador da Venus está desligado: as tarefas rodam na nuvem, só em texto.'} As entregas vão para a tela Aprovações.`};
+      }
       const d = String(u.input?.descricao || '').trim().slice(0, 8000);
       if (u.name !== 'criar_tarefa' || d.length < 3) return {type: 'tool_result', tool_use_id: u.id, is_error: true, content: 'Descrição inválida.'};
       const t = novaTarefa(f.id, d, `${user.nome || user.email} (via conversa)`); criadas.push(t.titulo);
@@ -911,6 +926,7 @@ http.createServer(async (req, res) => {
       const {func, texto} = await readJSON(req, 16000);
       const txt = String(texto || '').trim();
       if (!byId[func]) return send(400, {erro: 'Funcionário inválido'});
+      if (byId[func].coordena) return send(400, {erro: `${byId[func].nome.split(' ')[0]} coordena e não executa: converse com ela pelo chat e ela distribui o pedido.`});
       if (txt.length < 3 || txt.length > 8000) return send(400, {erro: 'Descreva a tarefa (até 8000 caracteres).'});
       if (tasks.filter(t => t.status === 'fila').length >= 100) return send(429, {erro: 'Fila cheia.'});
       const t = novaTarefa(func, txt, user.nome || user.email);
