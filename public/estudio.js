@@ -75,7 +75,7 @@ const restY = (mesh, bone) => { const i = mesh.skeleton.bones.indexOf(bone); ret
 /* Os movimentos vêm de outro corpo. Cada pessoa é gerada com braços e pernas em ângulos um pouco diferentes,
    então copiar as rotações direto deixa o ombro levantado. Aqui cada osso de braço e perna é corrigido para
    apontar na mesma direção que apontava na personagem de origem; os demais mantêm a postura própria. */
-const SEGUE = {Arm: 'ForeArm', ForeArm: 'Hand', UpLeg: 'Leg', Leg: 'Foot'};
+const SEGUE = {Arm: 'ForeArm', ForeArm: 'Hand', Hand: 'HandIndex1', UpLeg: 'Leg', Leg: 'Foot'};   // a mão também: cada boneco nasce com a mão virada para um lado
 function repouso(mesh) {
   const r = {}; mesh.skeleton.bones.forEach((b, i) => { const m = mesh.skeleton.boneInverses[i].clone().invert();
     const p = new THREE.Vector3(), q = new THREE.Quaternion(), e = new THREE.Vector3(); m.decompose(p, q, e); r[b.name] = {p, q, pai: b.parent && b.parent.isBone ? b.parent.name : null}; });
@@ -115,6 +115,8 @@ export async function montar(glbBuf, fbxBuf, nome = 'personagem') {
   const nomes = new Set(mesh.skeleton.bones.map(b => b.name));
   const clips = ['idle', 'walk', 'sit'].map(n => { const c = ref.animations.find(a => a.name === n).clone();
     c.tracks = c.tracks.filter(t => nomes.has(t.name.split('.')[0])); for (const t of c.tracks) if (t.name === 'mixamorigHips.position') t.values = t.values.map(v => v * k); return c; });
+  // dedos ficam na forma em que o boneco foi gerado: os movimentos de dedo de outro corpo amassam a mão
+  for (const c of clips) c.tracks = c.tracks.filter(t => !/Hand(Index|Thumb|Middle|Ring|Pinky)/.test(t.name));
   adaptar(clips, rmesh, mesh);
   mesh.geometry.computeBoundingBox(); const bb = mesh.geometry.boundingBox, alt = bb.max.y - bb.min.y;
   const root = new THREE.Group(); root.name = nome; root.userData = {real: true};
