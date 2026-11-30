@@ -624,14 +624,14 @@ el('best').onclick=openEstudio;el('estclose').onclick=()=>el('est').close();el('
 function openLogin(){el('lerr').textContent='';el('login').showModal();el('lemail').focus()}
 el('lform').onsubmit=async e=>{
   e.preventDefault();el('lerr').textContent='';
-  try{await api('/api/login',{email:el('lemail').value,senha:el('lsenha').value});el('lsenha').value='';el('login').close();await poll(true);if(me)go('dentro');if(selected)openFicha(selected)}
+  try{await api('/api/login',{email:el('lemail').value,senha:el('lsenha').value});el('lsenha').value='';el('login').close();await poll(true);if(me)go('dentro');if(selected)openFicha(selected);if(me&&window.VenusPainel)window.VenusPainel.aposLogin()}
   catch(err){el('lerr').textContent=err.message}
 };
 el('lcancel').onclick=()=>el('login').close();
 function renderWho(){
   const w=el('who');w.replaceChildren();
   if(me){w.append(h('span',{class:'pill'},h('span',{class:'dot '+(worker&&worker.online?'on':'')}),worker&&worker.online?'Computador ligado':'Tarefas na nuvem'),
-    h('span',{class:'pill'},me.nome),h('button',{class:'ghost',onclick:async()=>{await api('/api/logout',{});me=null;tasksCache=[];openFicha(null);await poll(true);go('rec')}},'Sair'))}
+    h('span',{class:'pill'},me.nome),h('button',{class:'ghost',onclick:async()=>{await api('/api/logout',{});me=null;if(window.VenusPainel)window.VenusPainel.sair();tasksCache=[];openFicha(null);await poll(true);go('rec')}},'Sair'))}
 }
 
 /* ---------- atividade ---------- */
@@ -690,5 +690,6 @@ el('tour').onclick=()=>{
   if(selected)openFicha(selected);
 };
 
+window.VenusApp={go,openLogin,openAprovacoes:()=>openAprovacoes(),openRecados:()=>openRecados()};
 renderEvents();renderWho();resize();requestAnimationFrame(frame);poll();
 })();
