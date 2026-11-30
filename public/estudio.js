@@ -85,9 +85,10 @@ function adaptar(clips, origem, destino) {
   const A = repouso(origem), B = repouso(destino), I = new THREE.Quaternion();
   const dir = (R, n) => { const m = /^mixamorig(Left|Right)(\w+)$/.exec(n); const f = m && SEGUE[m[2]] && R['mixamorig' + m[1] + SEGUE[m[2]]];
     return f ? f.p.clone().sub(R[n].p).normalize() : null; };
-  const C = n => { if (!n || !A[n] || !B[n]) return I; const a = dir(A, n), b = dir(B, n); return a && b ? new THREE.Quaternion().setFromUnitVectors(b, a) : I; };
+  let mao = true;
+  const C = n => { if (!n || !A[n] || !B[n] || (!mao && /Hand$/.test(n))) return I; const a = dir(A, n), b = dir(B, n); return a && b ? new THREE.Quaternion().setFromUnitVectors(b, a) : I; };
   const q = (R, n) => n && R[n] ? R[n].q : I;
-  for (const c of clips) for (const t of c.tracks) { const [n, prop] = t.name.split('.'); if (prop !== 'quaternion' || !A[n] || !B[n]) continue;
+  for (const c of clips) for (const t of c.tracks) { mao = c.name !== 'sit'; const [n, prop] = t.name.split('.'); if (prop !== 'quaternion' || !A[n] || !B[n]) continue;
     const pre = q(B, B[n].pai).clone().invert().multiply(C(B[n].pai).clone().invert()).multiply(q(A, A[n].pai));
     const pos = q(A, n).clone().invert().multiply(C(n)).multiply(q(B, n)); const v = new THREE.Quaternion();
     for (let i = 0; i < t.values.length; i += 4) { v.fromArray(t.values, i); v.premultiply(pre).multiply(pos).normalize(); v.toArray(t.values, i); } }
@@ -116,7 +117,7 @@ export async function montar(glbBuf, fbxBuf, nome = 'personagem') {
   const clips = ['idle', 'walk', 'sit'].map(n => { const c = ref.animations.find(a => a.name === n).clone();
     c.tracks = c.tracks.filter(t => nomes.has(t.name.split('.')[0])); for (const t of c.tracks) if (t.name === 'mixamorigHips.position') t.values = t.values.map(v => v * k); return c; });
   // dedos ficam na forma em que o boneco foi gerado: os movimentos de dedo de outro corpo amassam a mão
-  for (const c of clips) c.tracks = c.tracks.filter(t => !/Hand(Index|Thumb|Middle|Ring|Pinky)/.test(t.name));
+  for (const c of clips) if (c.name !== 'sit') c.tracks = c.tracks.filter(t => !/Hand(Index|Thumb|Middle|Ring|Pinky)/.test(t.name));   // sentado mantém a mão apoiada como na origem
   adaptar(clips, rmesh, mesh);
   mesh.geometry.computeBoundingBox(); const bb = mesh.geometry.boundingBox, alt = bb.max.y - bb.min.y;
   const root = new THREE.Group(); root.name = nome; root.userData = {real: true};
