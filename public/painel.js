@@ -36,6 +36,23 @@ function checarNovos(){
 }
 
 /* ---------- alerta em tela cheia ---------- */
+/* Binance: o link https abre o app da Binance no celular quando ele está instalado (senão, o site).
+   Campo "binance" vindo das tarefas: par verificado (ex.: SKYUSDT ou SKY_USDT), "não listado", ou vazio (não conferido). */
+function binance(a){
+  const b=String(a.binance||'').trim(),ativo=String(a.ativo||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(/n[ãa]o\s*listad/i.test(b))return{listado:false};
+  let par=b.toUpperCase().replace(/[^A-Z0-9_]/g,'');
+  if(par&&!par.includes('_'))par=par.replace(/(USDT|FDUSD|USDC|BRL|BTC)$/,'_$1');
+  const conferido=!!par;if(!par&&ativo)par=ativo+'_USDT';
+  if(!par)return null;
+  return{listado:true,conferido,par:par.replace('_','/'),url:'https://www.binance.com/pt-BR/trade/'+par+'?type=spot'};
+}
+const ehGatilho=a=>/GATILHO CONFIRMADO/i.test(a.estado||'');
+function botaoBinance(a,grande){
+  const b=binance(a);if(!b)return null;
+  if(!b.listado)return h('p',{class:'bn-no'},'Não negociado na Binance'+(a.corretora?'; disponível na '+a.corretora:'')+'.');
+  return h('a',{class:'bn'+(grande?' big':''),href:b.url,target:'_blank',rel:'noopener'},h('span',{class:'bn-i'},'◆'),'Abrir na Binance · '+b.par,b.conferido?null:h('small',{},'par não conferido pela tarefa'));
+}
 const COR={'GATILHO CONFIRMADO':'ok','INVALIDADA':'bad','ENTRADA JÁ PASSOU':'off','OBSERVAR':'obs'};
 function mostrarAlerta(a){
   mostrado=a.id;
@@ -49,6 +66,7 @@ function mostrarAlerta(a){
     h('div',{class:'al-ls'},linha('Faixa de entrada',a.faixa),linha('Preço máximo',a.max),linha('Invalidação',a.invalidacao)),
     a.motivo||(!a.ativo&&a.resumo)?h('p',{class:'al-mot'},a.motivo||a.resumo):null,
     h('p',{class:'al-quando'},'Registrado '+dia(a.t)+'. A decisão e a ordem são suas.'),
+    ehGatilho(a)?botaoBinance(a,true):null,
     a.fonte?h('a',{class:'al-fonte',href:a.fonte,target:'_blank',rel:'noopener'},'Conferir na fonte ↗'):null,
     h('div',{class:'al-bt'},h('button',{class:'cta',onclick:()=>{marcar(a.id);fecharAlerta();abrir('invest')}},'Ver no painel'),h('button',{class:'al-ok',onclick:()=>{marcar(a.id);fecharAlerta()}},'Entendi')));
   let ov=$('alertao');if(!ov){ov=h('div',{id:'alertao',role:'alertdialog','aria-modal':'true','aria-label':'Alerta'});document.body.append(ov)}
@@ -130,7 +148,7 @@ const ESTC={'GATILHO CONFIRMADO':'ok','OBSERVAR':'obs','ENTRADA JÁ PASSOU':'off
 function invest(c,iv){
   const ult=iv.alertas[0];
   if(ult&&Date.now()-ult.t<24*3600e3){const cls=ESTC[(ult.estado||'').toUpperCase()]||'obs';
-    c.append(h('button',{class:'hero-al '+cls,onclick:()=>mostrarAlerta(ult)},h('span',{},(ult.estado||'Alerta')+' · '+dia(ult.t)),h('b',{},ult.ativo||ult.titulo),h('small',{},[ult.par,ult.corretora,ult.preco].filter(Boolean).join(' · '))))}
+    c.append(h('button',{class:'hero-al '+cls,onclick:()=>mostrarAlerta(ult)},h('span',{},(ult.estado||'Alerta')+' · '+dia(ult.t)),h('b',{},ult.ativo||ult.titulo),h('small',{},[ult.par,ult.corretora,ult.preco].filter(Boolean).join(' · '))));if(ehGatilho(ult)){const bb=botaoBinance(ult,true);if(bb)c.append(bb)}}
   const R=iv.radar;
   if(!R)c.append(cartao('Radar de altcoins',h('p',{class:'pmuted'},'A primeira lista aparece aqui depois da próxima execução do radar (todo dia às 07:38 de Cuiabá).')));
   else{
@@ -139,7 +157,7 @@ function invest(c,iv){
       R.cobertura?h('p',{class:'pmuted small'},R.cobertura):null,
       !cands.length?h('p',{class:'pmuted'},R.resumo||'Nenhuma candidata nesta varredura.'):h('div',{class:'cands'},cands.map(k=>{const cls=ESTC[String(k.estado||'').toUpperCase()]||'obs';
         return h('details',{class:'cand '+cls},h('summary',{},h('b',{},k.ativo),h('span',{class:'tg '+cls},k.estado||'—'),h('small',{},[k.par,k.corretora].filter(Boolean).join(' · '))),
-          h('div',{class:'kv'},[['Tese',k.tese],['Cotação',k.cotacao],['Gatilho',k.gatilho],['Faixa de entrada',k.faixa],['Preço máximo',k.max],['Invalidação',k.invalidacao],['Alvo',k.alvo],['Retorno/risco',k.rr],['Falta',k.falta]].filter(x=>x[1]).map(([a,b])=>h('div',{},h('span',{},a),h('b',{},String(b))))))})),
+          h('div',{class:'kv'},[['Tese',k.tese],['Cotação',k.cotacao],['Gatilho',k.gatilho],['Faixa de entrada',k.faixa],['Preço máximo',k.max],['Invalidação',k.invalidacao],['Alvo',k.alvo],['Retorno/risco',k.rr],['Falta',k.falta]].filter(x=>x[1]).map(([a,b])=>h('div',{},h('span',{},a),h('b',{},String(b))))),ehGatilho(k)?botaoBinance(k,false):null)})),
       R.link?h('a',{class:'plink',href:R.link,target:'_blank',rel:'noopener'},'Abrir o documento completo ↗'):null));
   }
   c.append(cartao('Monitor de gatilhos',h('p',{},iv.monitor?iv.monitor.resumo||'Sem registro.':'Ainda sem registro do monitor.'),iv.monitor?h('p',{class:'pmuted small'},'Atualizado '+dia(iv.monitor.quando)):null));

@@ -723,7 +723,7 @@ const nQuery = async (filter, sorts, page_size = 50) => {
       inicio: Date.parse(p['Início']?.date?.start || '') || Date.parse(pg.created_time) || 0, fim: Date.parse(p['Fim']?.date?.start || '') || 0, editado: Date.parse(pg.last_edited_time) || 0, dados}; });
 };
 const pubAlerta = a => ({id: a.pg, t: a.inicio, titulo: a.titulo, resumo: a.resumo, para: a.dados.para === 'equipe' ? 'equipe' : 'invest', ...Object.fromEntries(
-  ['tipo', 'estado', 'ativo', 'par', 'corretora', 'preco', 'hora', 'faixa', 'max', 'invalidacao', 'fonte', 'motivo'].map(k => [k, a.dados[k] == null ? '' : String(a.dados[k]).slice(0, 400)]))});
+  ['tipo', 'estado', 'ativo', 'par', 'corretora', 'preco', 'hora', 'faixa', 'max', 'invalidacao', 'fonte', 'motivo', 'binance'].map(k => [k, a.dados[k] == null ? '' : String(a.dados[k]).slice(0, 400)]))});
 const alertaVisivel = (a, u) => a.para === 'equipe' || podeInvest(u);
 
 /* chaves VAPID: do ambiente ou geradas uma vez e guardadas no Notion */

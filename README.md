@@ -84,8 +84,8 @@ Instale como app: no Android, Chrome → menu → **Instalar app**; no iPhone (i
 
 | Rotina ID | O que é | Dados (JSON) |
 |---|---|---|
-| `alerta` | Um aviso. Status **Fazendo** = ainda não avisado; o servidor envia o push e muda para **Concluída**. | `{"tipo":"cripto","para":"invest" ou "equipe","estado","ativo","par","corretora","preco","hora","faixa","max","invalidacao","fonte","motivo"}` |
-| `radar-lista` | Lista diária do radar. | `{"quando","btc":{"regime","preco"},"cobertura","link","candidatas":[{"ativo","par","corretora","cotacao","tese","gatilho","faixa","max","invalidacao","alvo","rr","estado","falta"}]}` |
+| `alerta` | Um aviso. Status **Fazendo** = ainda não avisado; o servidor envia o push e muda para **Concluída**. | `{"tipo":"cripto","para":"invest" ou "equipe","estado","ativo","par","corretora","preco","hora","faixa","max","invalidacao","fonte","motivo","binance"}` (binance = par na Binance, ex. SKYUSDT, ou "não listado") |
+| `radar-lista` | Lista diária do radar. | `{"quando","btc":{"regime","preco"},"cobertura","link","candidatas":[{"ativo","par","corretora","cotacao","tese","gatilho","faixa","max","invalidacao","alvo","rr","estado","falta","binance"}]}` |
 | `monitor-cripto` | Uma linha só, atualizada a cada hora (Resumo = última verificação). | — |
 
 Quando o alerta abre (notificação tocada ou app aberto), ele aparece em **tela cheia**. Alertas com mais de 12 horas não geram push.
