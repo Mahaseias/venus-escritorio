@@ -34,7 +34,7 @@ const SEC = byId[EMPRESA.secretaria] || FUNC[0];
 /* ---------- segredos ---------- */
 const TOKEN = process.env.OFFICE_TOKEN || '';
 const HUB_TOKEN = (process.env.HUB_TOKEN || '').trim();
-const HUB_ROTAS = new Set(['/api/office', '/api/aprovacoes', '/api/tasks', '/api/tasks/revisao', '/api/propostas', '/api/agentes', '/api/chat', '/api/chat/limpar', '/api/reunioes', '/api/recados']);
+const HUB_ROTAS = new Set(['/api/office', '/api/aprovacoes', '/api/tasks', '/api/tasks/revisao', '/api/propostas', '/api/agentes', '/api/chat', '/api/chat/limpar', '/api/reunioes', '/api/recados', '/api/painel']);
 const SECRET = process.env.SESSION_SECRET || (TOKEN ? createHash('sha256').update('sessao:' + TOKEN).digest('hex') : randomBytes(32).toString('hex'));
 const USERS = (() => {
   try { return JSON.parse(process.env.OFFICE_USERS || '[]').filter(u => u.email && u.hash).map(u => ({...u, email: u.email.toLowerCase()})); }
