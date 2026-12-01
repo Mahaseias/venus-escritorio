@@ -34,7 +34,7 @@ const SEC = byId[EMPRESA.secretaria] || FUNC[0];
 /* ---------- segredos ---------- */
 const TOKEN = process.env.OFFICE_TOKEN || '';
 const HUB_TOKEN = (process.env.HUB_TOKEN || '').trim();
-const HUB_ROTAS = new Set(['/api/office', '/api/aprovacoes', '/api/tasks', '/api/tasks/revisao', '/api/propostas', '/api/agentes', '/api/chat', '/api/chat/limpar', '/api/reunioes', '/api/recados', '/api/painel']);
+const HUB_ROTAS = new Set(['/api/office', '/api/aprovacoes', '/api/tasks', '/api/tasks/revisao', '/api/propostas', '/api/agentes', '/api/chat', '/api/chat/limpar', '/api/reunioes', '/api/recados', '/api/painel', '/api/invest/busca', '/api/invest/buscar']);
 const SECRET = process.env.SESSION_SECRET || (TOKEN ? createHash('sha256').update('sessao:' + TOKEN).digest('hex') : randomBytes(32).toString('hex'));
 const USERS = (() => {
   try { return JSON.parse(process.env.OFFICE_USERS || '[]').filter(u => u.email && u.hash).map(u => ({...u, email: u.email.toLowerCase()})); }
@@ -806,6 +806,59 @@ async function pollAlertas() {
 }
 setTimeout(pollAlertas, 5000); setInterval(pollAlertas, 60000);
 
+/* ---------- Investimentos: busca na hora (pessoal) ----------
+   O botão Atualizar pede à IA uma pesquisa na internet AGORA e devolve 3 candidatas para estudo, com fontes.
+   Só pesquisa e lê fontes públicas: não acessa corretora, não compra, não vende. A decisão é sempre da pessoa. */
+const INVEST_MODEL = process.env.INVEST_MODEL || CHAT_MODEL;
+const INVEST_DIA = Number(process.env.INVEST_DAILY_LIMIT || 12);
+const buscaInvest = {acoes: null, cripto: null};
+let buscasHoje = {dia: '', n: 0};
+const INVEST_PEDIDO = {
+  acoes: `Mercado: ações da B3 (Brasil). Perfil de quem pede: pessoa física, aportes pequenos e mensais, horizonte de 1 a 3 anos, interesse em small caps e em boas empresas a preço razoável. Pesquise o cenário de HOJE (Ibovespa, juros, notícias e resultados recentes) e use como referência sites de indicadores como investidor10.com.br, statusinvest.com.br e fundamentus.com.br, além de notícias (infomoney, valor, moneytimes). Critérios: lucro consistente, dívida controlada, preço frente ao lucro e ao patrimônio (P/L, P/VP), ROE, dividendos, liquidez diária suficiente e algum fato recente que justifique olhar agora. Em "onde" escreva "B3".`,
+  cripto: `Mercado: criptomoedas. Perfil de quem pede: pessoa física, aportes pequenos e mensais (base em BTC/ETH, parte em SOL e uma parcela pequena em moedas menores de maior risco), horizonte de 1 a 3 anos, compra pela Binance. Pesquise o cenário de HOJE (preço e tendência do Bitcoin, dominância, notícias) em fontes como coingecko.com, coinmarketcap.com e portais de notícias de cripto. Critérios: liquidez real, projeto ativo, fato recente que justifique olhar agora, e preço que não tenha acabado de disparar. Em "onde" escreva o par na Binance (ex.: SOL/USDT) ou "não listado na Binance".`,
+};
+async function buscarInvest(tipo) {
+  const hoje = new Intl.DateTimeFormat('pt-BR', {timeZone: TZ, dateStyle: 'full', timeStyle: 'short'}).format(new Date());
+  const sistema = `Você é um analista de investimentos cuidadoso fazendo uma TRIAGEM para estudo, não uma recomendação. Agora são ${hoje} (horário de Mato Grosso).
+${INVEST_PEDIDO[tipo]}
+Regras:
+- Use a busca na internet antes de responder; todo número (cotação, indicador, variação) precisa vir de uma página que você leu agora. Se não achou um dado, escreva "não encontrado". Nunca invente número.
+- Escolha exatamente 3 candidatas, em ordem (a primeira é a que melhor atende aos critérios hoje). Se o momento estiver ruim para entrar, diga isso no resumo com franqueza, mesmo listando as 3.
+- Linguagem simples, em português do Brasil, sem jargão desnecessário e sem promessa de ganho.
+- Termine a resposta com UM bloco JSON válido, e nada depois dele, neste formato:
+{"resumo":"2 a 3 frases sobre o cenário de hoje e o cuidado principal","itens":[{"ativo":"TICKER","nome":"nome da empresa ou do projeto","onde":"...","cotacao":"valor com moeda e a data/hora da fonte","porque":"2 frases: por que olhar agora","indicadores":"os números que achou, em uma linha","risco":"o principal risco","invalida":"o que faria desistir da ideia","fontes":["https://...","https://..."]}]}`;
+  const tools = [{type: 'web_search_20250305', name: 'web_search', max_uses: 8}];
+  const messages = [{role: 'user', content: 'Faça a pesquisa agora e traga as 3 candidatas.'}];
+  let texto = '';
+  for (let volta = 0; volta < 4; volta++) {
+    const r = await anthropic({model: INVEST_MODEL, max_tokens: 4000, system: sistema, tools, messages}, 240000);
+    texto += (r.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+    if (r.stop_reason !== 'pause_turn') break;       // pause_turn: a busca é longa e a API pede para continuar de onde parou
+    messages.push({role: 'assistant', content: r.content});
+  }
+  const ini = texto.lastIndexOf('{"resumo"'), fim = texto.lastIndexOf('}');
+  if (ini < 0 || fim <= ini) throw new Error('A pesquisa terminou sem a lista. Tente de novo.');
+  const j = JSON.parse(texto.slice(ini, fim + 1)), t = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+  const itens = (Array.isArray(j.itens) ? j.itens : []).slice(0, 3).map(x => ({ativo: t(x.ativo, 20).toUpperCase(), nome: t(x.nome, 80), onde: t(x.onde, 60), cotacao: t(x.cotacao, 120), porque: t(x.porque, 500), indicadores: t(x.indicadores, 400), risco: t(x.risco, 300), invalida: t(x.invalida, 300),
+    fontes: (Array.isArray(x.fontes) ? x.fontes : []).map(u => t(u, 300)).filter(u => /^https:\/\/[^\s"'<>]+$/.test(u)).slice(0, 4)})).filter(x => x.ativo);
+  if (!itens.length) throw new Error('A pesquisa não trouxe candidatas. Tente de novo.');
+  return {resumo: t(j.resumo, 700), itens};
+}
+function pedirBuscaInvest(tipo) {
+  const atual = buscaInvest[tipo], agora = Date.now(), dia = ymd(new Date());
+  if (atual?.estado === 'buscando' && agora - atual.iniciou < 6 * 60000) return {ok: true, ja: true};
+  if (atual?.estado === 'pronto' && agora - atual.quando < 2 * 60000) return {ok: false, erro: 'Essa lista acabou de ser atualizada. Espere dois minutos para buscar de novo.'};
+  if (buscasHoje.dia !== dia) buscasHoje = {dia, n: 0};
+  if (buscasHoje.n >= INVEST_DIA) return {ok: false, erro: `Limite de ${INVEST_DIA} buscas por dia atingido.`};
+  buscasHoje.n++;
+  const anterior = atual?.itens ? {resumo: atual.resumo, itens: atual.itens, quando: atual.quando} : null;
+  buscaInvest[tipo] = {estado: 'buscando', iniciou: agora, ...(anterior || {})};
+  buscarInvest(tipo).then(r => { buscaInvest[tipo] = {estado: 'pronto', quando: Date.now(), ...r}; })
+    .catch(e => { console.error('Busca de investimentos:', String(e.message).slice(0, 200));
+      buscaInvest[tipo] = {estado: 'erro', quando: Date.now(), erro: /web.?search|tool/i.test(e.message) ? 'A busca na internet não está liberada para a chave da IA. Ative "Web search" no console da Anthropic.' : e.name === 'TimeoutError' ? 'A pesquisa demorou demais. Tente de novo.' : String(e.message).slice(0, 200), ...(anterior ? {anterior} : {})}; });
+  return {ok: true};
+}
+
 function painel(user) {
   const now = Date.now(), dia = 864e5;
   const rotinas = FUNC.flatMap(f => agenda(f, now).map(({slot, ...i}) => ({...i, func: f.id, nome_func: f.nome}))).sort((a, b) => a.hora.localeCompare(b.hora));
@@ -904,6 +957,11 @@ http.createServer(async (req, res) => {
       if (path === '/api/aprovacoes') {
         if (!user) return send(401, {erro: 'Faça login'});
         return send(200, {itens: aprovacoes(), execucoes: tasks.filter(t => t.execucao && Date.now() - (t.revisaoQuando || 0) < 72 * 3600e3).sort((a, b) => b.revisaoQuando - a.revisaoQuando).slice(0, 15).map(t => ({id: t.id, func: t.func, titulo: t.titulo, estado: t.execucao, resultado: t.execResultado || '', por: t.revisaoPor, t: t.revisaoQuando})), executor: !!(NOTION_TOKEN && NOTION_DB), nuvem: !!AI_KEY, computador: Date.now() - workerSeen < 60000, asaas: ASAAS_KEY ? (financeiro && !financeiro.erro ? 'ok' : financeiro ? 'erro' : 'lendo') : 'desligado'});
+      }
+      if (path === '/api/invest/busca') {
+        if (!user) return send(401, {erro: 'Faça login'});
+        if (!podeInvest(user)) return send(403, {erro: 'Área pessoal'});
+        return send(200, {ia: !!AI_KEY, limite: INVEST_DIA, usadas: buscasHoje.dia === ymd(new Date()) ? buscasHoje.n : 0, acoes: buscaInvest.acoes, cripto: buscaInvest.cripto});
       }
       if (path === '/api/painel') {
         if (!user) return send(401, {erro: 'Faça login'});
@@ -1096,6 +1154,14 @@ http.createServer(async (req, res) => {
       const r = recados.find(x => x.id === id); if (!r) return send(404, {});
       r.visto = true; r.vistoPor = user.nome || user.email; save(); salvarRecado(r);
       return send(200, {ok: true});
+    }
+    if (path === '/api/invest/buscar') {
+      if (!podeInvest(user)) return send(403, {erro: 'Área pessoal'});
+      const {tipo} = await readJSON(req, 200);
+      if (tipo !== 'acoes' && tipo !== 'cripto') return send(400, {erro: 'Tipo inválido'});
+      if (!AI_KEY) return send(503, {erro: 'A IA ainda não está ligada: falta a chave ANTHROPIC_API_KEY no Render.'});
+      const r = pedirBuscaInvest(tipo);
+      return send(r.ok ? 200 : 429, r);
     }
     if (path === '/api/chat' || path === '/api/chat/limpar') {
       const {func, mensagem} = await readJSON(req, 20000);
