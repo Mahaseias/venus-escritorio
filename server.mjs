@@ -33,6 +33,8 @@ const SEC = byId[EMPRESA.secretaria] || FUNC[0];
 
 /* ---------- segredos ---------- */
 const TOKEN = process.env.OFFICE_TOKEN || '';
+const HUB_TOKEN = (process.env.HUB_TOKEN || '').trim();
+const HUB_ROTAS = new Set(['/api/office', '/api/aprovacoes', '/api/tasks', '/api/tasks/revisao', '/api/propostas', '/api/agentes', '/api/chat', '/api/chat/limpar', '/api/reunioes', '/api/recados']);
 const SECRET = process.env.SESSION_SECRET || (TOKEN ? createHash('sha256').update('sessao:' + TOKEN).digest('hex') : randomBytes(32).toString('hex'));
 const USERS = (() => {
   try { return JSON.parse(process.env.OFFICE_USERS || '[]').filter(u => u.email && u.hash).map(u => ({...u, email: u.email.toLowerCase()})); }
@@ -842,12 +844,22 @@ async function readJSON(req, max = 8192) {
 const titulo = s => { const l = s.trim().split('\n')[0]; return l.length > 80 ? l.slice(0, 77) + '…' : l; };
 
 http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x'), path = url.pathname;
+  const url = new URL(req.url, 'http://x'); let path = url.pathname, viaHub = false;
   const send = (code, data, type = 'application/json; charset=utf-8', extra = {}) => {
     res.writeHead(code, {'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', ...extra});
     res.end(typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
   };
-  const user = readCookie(req);
+  let user = readCookie(req);
+  /* porta do painel administrativo da Venus (adm): o servidor do adm fala com o escritório em nome de quem está logado lá.
+     Só vale com o segredo HUB_TOKEN, só de servidor para servidor, e só para as rotas da lista. */
+  if (path.startsWith('/api/hub/')) {
+    const dado = Buffer.from(String(req.headers['x-hub-token'] || '')), certo = Buffer.from(HUB_TOKEN);
+    if (!HUB_TOKEN || dado.length !== certo.length || !timingSafeEqual(dado, certo)) return send(401, {erro: 'Não autorizado'});
+    const alvo = '/api/' + path.slice(9), email = String(req.headers['x-hub-user'] || '').trim().toLowerCase().slice(0, 120);
+    if (!HUB_ROTAS.has(alvo) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return send(404, {erro: 'Rota não disponível'});
+    user = USERS.find(u => u.email === email) || {email, nome: email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase())};
+    path = alvo; viaHub = true;
+  }
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   try {
     if (req.method === 'GET') {
