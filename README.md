@@ -70,6 +70,30 @@ Para ligar: em notion.so/profile/integrations crie uma integração interna, cop
 
 Tarefas enviadas pela ficha entram na fila do funcionário. Na ficha, ▲ ▼ mudam a ordem e ⤒ coloca a tarefa em primeiro. O worker sempre executa a primeira da fila de quem está no turno.
 
+## 3.3 Painel no celular e avisos (push)
+
+O botão **Painel** (e a **Área da equipe** na fachada) abre um dashboard para o celular com três abas:
+
+- **Venus:** aprovações, recados, fila de tarefas, erros, financeiro do Asaas, rotinas de hoje e equipe agora.
+- **Investimentos:** só para os e-mails de `INVEST_EMAILS` (padrão: mahaseias@venustecnologia.com.br). Mostra a lista do radar de altcoins, o monitor de gatilhos e os alertas de 14 dias.
+- **Avisos:** liga a notificação neste aparelho e envia um teste.
+
+Instale como app: no Android, Chrome → menu → **Instalar app**; no iPhone (iOS 16.4+), Safari → Compartilhar → **Adicionar à Tela de Início** e abra pelo ícone (no iPhone o push só funciona assim). Aberto como app, o escritório entra direto no painel.
+
+**De onde vêm os dados:** as tarefas agendadas do Claude escrevem na base "Atividades do escritório":
+
+| Rotina ID | O que é | Dados (JSON) |
+|---|---|---|
+| `alerta` | Um aviso. Status **Fazendo** = ainda não avisado; o servidor envia o push e muda para **Concluída**. | `{"tipo":"cripto","para":"invest" ou "equipe","estado","ativo","par","corretora","preco","hora","faixa","max","invalidacao","fonte","motivo"}` |
+| `radar-lista` | Lista diária do radar. | `{"quando","btc":{"regime","preco"},"cobertura","link","candidatas":[{"ativo","par","corretora","cotacao","tese","gatilho","faixa","max","invalidacao","alvo","rr","estado","falta"}]}` |
+| `monitor-cripto` | Uma linha só, atualizada a cada hora (Resumo = última verificação). | — |
+
+Quando o alerta abre (notificação tocada ou app aberto), ele aparece em **tela cheia**. Alertas com mais de 12 horas não geram push.
+
+**Chaves do push:** sem `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` no ambiente, o servidor gera um par uma vez e guarda na linha `push-chaves` da base. Não apague essa linha: os aparelhos teriam de ativar de novo. As inscrições ficam nas linhas `push-inscricao`.
+
+**Plano gratuito:** o servidor dorme sem visitas. As tarefas que criam alertas acessam `/health` logo depois, para ele acordar e mandar o aviso em seguida.
+
 ## 4. Worker no PC de casa
 
 Pré-requisitos: Node 20+ e Claude Code instalado e logado (`claude` funcionando no terminal).

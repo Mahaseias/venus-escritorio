@@ -1,7 +1,7 @@
 // Escritório virtual da Venus — servidor sem dependências (Node 20+)
 import http from 'node:http';
 import {readFileSync, writeFileSync, renameSync, existsSync} from 'node:fs';
-import {timingSafeEqual, createHash, createHmac, randomBytes, scryptSync, randomUUID} from 'node:crypto';
+import {timingSafeEqual, createHash, createHmac, randomBytes, scryptSync, randomUUID, createECDH, createPrivateKey, createCipheriv, sign as csign} from 'node:crypto';
 
 /* ---------- arquivos públicos ---------- */
 const pub = f => new URL('./public/' + f, import.meta.url);
@@ -15,7 +15,9 @@ const STATIC = {
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
   '/icone-192.png': ['icone-192.png', 'image/png'],
   '/icone-512.png': ['icone-512.png', 'image/png'],
-  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png']
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'],
+  '/painel.js': ['painel.js', 'text/javascript; charset=utf-8'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8']
 };
 const files = Object.fromEntries(Object.entries(STATIC).map(([k, [f, t]]) => [k, [readFileSync(pub(f)), t]]));
 const assets = new Map(), etags = new Map();
@@ -698,6 +700,138 @@ function tickReunioes() {
 setInterval(tickReunioes, 30000);
 const pubReuniao = ({pg, ...r}) => r, pubRecado = ({pg, ...r}) => r;
 
+/* ---------- alertas, painel e avisos no celular (Web Push, sem dependências) ----------
+   As tarefas agendadas do Claude (radar de altcoins, monitor de gatilhos e outras) escrevem na base "Atividades do escritório":
+   - Rotina ID "alerta": um aviso. Status "Fazendo" = ainda não avisado; o servidor manda o push e muda para "Concluída".
+     Coluna Dados (JSON): {"tipo":"cripto","para":"invest"|"equipe","estado","ativo","par","corretora","preco","hora","faixa","max","invalidacao","fonte","motivo"}
+   - Rotina ID "radar-lista": a lista do dia (Dados: {quando, btc:{regime,preco}, cobertura, link, candidatas:[...]})
+   - Rotina ID "monitor-cripto": uma linha só, atualizada a cada hora (Resumo = última verificação).
+   Investimentos são pessoais: só os e-mails de INVEST_EMAILS veem e recebem esses avisos. */
+const INVEST = (process.env.INVEST_EMAILS || 'mahaseias@venustecnologia.com.br').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
+const podeInvest = u => !!u && INVEST.includes(u.email);
+let alertas = [], radar = null, monitorCripto = null, painelNotion = null;
+let inscricoes = [], pushCarregado = !NOTION_TOKEN || !NOTION_DB;
+const chavesPush = {id: 'push-chaves', t: Date.now(), pub: (process.env.VAPID_PUBLIC_KEY || '').trim(), priv: (process.env.VAPID_PRIVATE_KEY || '').trim()};
+const avisados = new Set();
+const PUSH_HOSTS = /(^|\.)(fcm\.googleapis\.com|push\.apple\.com|push\.services\.mozilla\.com|notify\.windows\.com|windows\.com)$/;
+const nQuery = async (filter, sorts, page_size = 50) => {
+  const r = await fetch(`${NAPI}/v1/databases/${NOTION_DB}/query`, {method: 'POST', signal: AbortSignal.timeout(15000), headers: nHead(), body: JSON.stringify({filter, sorts, page_size})});
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
+  const txt = p => (p?.rich_text || p?.title || []).map(t => t.plain_text).join('');
+  return (await r.json()).results.map(pg => { const p = pg.properties; let dados = {}; try { dados = JSON.parse(txt(p['Dados']) || '{}') || {}; } catch {}
+    return {pg: pg.id, rotina: txt(p['Rotina ID']).trim(), titulo: txt(p['Rotina']).slice(0, 200), resumo: txt(p['Resumo']).slice(0, 1500), status: p['Status']?.select?.name || '',
+      inicio: Date.parse(p['Início']?.date?.start || '') || Date.parse(pg.created_time) || 0, fim: Date.parse(p['Fim']?.date?.start || '') || 0, editado: Date.parse(pg.last_edited_time) || 0, dados}; });
+};
+const pubAlerta = a => ({id: a.pg, t: a.inicio, titulo: a.titulo, resumo: a.resumo, para: a.dados.para === 'equipe' ? 'equipe' : 'invest', ...Object.fromEntries(
+  ['tipo', 'estado', 'ativo', 'par', 'corretora', 'preco', 'hora', 'faixa', 'max', 'invalidacao', 'fonte', 'motivo'].map(k => [k, a.dados[k] == null ? '' : String(a.dados[k]).slice(0, 400)]))});
+const alertaVisivel = (a, u) => a.para === 'equipe' || podeInvest(u);
+
+/* chaves VAPID: do ambiente ou geradas uma vez e guardadas no Notion */
+const b64u = b => Buffer.from(b).toString('base64url');
+const pad32 = b => b.length >= 32 ? b : Buffer.concat([Buffer.alloc(32 - b.length), b]);
+function gerarChaves() { const e = createECDH('prime256v1'); e.generateKeys(); return {pub: b64u(e.getPublicKey()), priv: b64u(pad32(e.getPrivateKey()))}; }
+let vapidKey = null;
+function vapidJWT(aud) {
+  if (!vapidKey) { const pub = Buffer.from(chavesPush.pub, 'base64url');
+    vapidKey = createPrivateKey({format: 'jwk', key: {kty: 'EC', crv: 'P-256', d: chavesPush.priv, x: b64u(pub.subarray(1, 33)), y: b64u(pub.subarray(33, 65))}}); }
+  const corpo = b64u(JSON.stringify({typ: 'JWT', alg: 'ES256'})) + '.' + b64u(JSON.stringify({aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'mailto:' + (process.env.VAPID_SUBJECT || 'mahaseias@venustecnologia.com.br')}));
+  return corpo + '.' + b64u(csign('sha256', Buffer.from(corpo), {key: vapidKey, dsaEncoding: 'ieee-p1363'}));
+}
+/* criptografia do conteúdo (RFC 8291, aes128gcm) */
+const hm = (k, d) => createHmac('sha256', k).update(d).digest();
+function cifrar(sub, texto) {
+  const uaPub = Buffer.from(sub.keys.p256dh, 'base64url'), auth = Buffer.from(sub.keys.auth, 'base64url');
+  const e = createECDH('prime256v1'); e.generateKeys(); const asPub = e.getPublicKey(), shared = e.computeSecret(uaPub);
+  const ikm = hm(hm(auth, shared), Buffer.concat([Buffer.from('WebPush: info\0'), uaPub, asPub, Buffer.from([1])]));
+  const salt = randomBytes(16), prk = hm(salt, ikm);
+  const cek = hm(prk, Buffer.from('Content-Encoding: aes128gcm\0\x01')).subarray(0, 16), nonce = hm(prk, Buffer.from('Content-Encoding: nonce\0\x01')).subarray(0, 12);
+  const c = createCipheriv('aes-128-gcm', cek, nonce), ct = Buffer.concat([c.update(Buffer.concat([Buffer.from(texto), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const rs = Buffer.alloc(4); rs.writeUInt32BE(4096);
+  return Buffer.concat([salt, rs, Buffer.from([asPub.length]), asPub, ct]);
+}
+const salvarInscricao = i => notionSalvar(i, {titulo: 'Aviso no celular: ' + i.nome + (i.ativo ? '' : ' (desligado)'), rotina: 'push-inscricao', func: SEC.id, resumo: `${i.nome} · ${i.aparelho || 'aparelho'} · ${i.ativo ? 'ativo' : 'desligado'}`});
+async function enviarPush(i, dados) {
+  try {
+    const r = await fetch(i.sub.endpoint, {method: 'POST', signal: AbortSignal.timeout(15000), body: cifrar(i.sub, JSON.stringify(dados)),
+      headers: {'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', 'TTL': '86400', 'Urgency': 'high', 'Authorization': `vapid t=${vapidJWT(new URL(i.sub.endpoint).origin)}, k=${chavesPush.pub}`}});
+    if (r.status === 404 || r.status === 410) { i.ativo = false; save(); salvarInscricao(i); return false; }
+    if (!r.ok) { console.error('Push:', r.status, (await r.text()).slice(0, 160)); return false; }
+    return true;
+  } catch (e) { console.error('Push:', e.message.slice(0, 160)); return false; }
+}
+async function avisar(emails, dados) {
+  const alvo = inscricoes.filter(i => i.ativo && (!emails || emails.includes(i.email)));
+  let ok = 0; for (const i of alvo) if (await enviarPush(i, dados)) ok++;
+  return {alvo: alvo.length, ok};
+}
+async function carregarPush() {
+  if (pushCarregado) return;
+  try {
+    const linhas = await nQuery({or: [{property: 'Rotina ID', rich_text: {equals: 'push-inscricao'}}, {property: 'Rotina ID', rich_text: {equals: 'push-chaves'}}]}, [{property: 'Início', direction: 'descending'}], 100);
+    for (const l of linhas) {
+      if (l.rotina === 'push-chaves' && !chavesPush.pub && l.dados.pub && l.dados.priv) Object.assign(chavesPush, {pg: l.pg, pub: l.dados.pub, priv: l.dados.priv});
+      if (l.rotina === 'push-inscricao' && l.dados.id && l.dados.sub && !inscricoes.some(x => x.sub.endpoint === l.dados.sub.endpoint)) inscricoes.push({...l.dados, pg: l.pg});
+    }
+    if (!chavesPush.pub) { Object.assign(chavesPush, gerarChaves()); notionSalvar(chavesPush, {titulo: 'Chaves do aviso no celular (não editar nem apagar)', rotina: 'push-chaves', func: SEC.id, resumo: 'Usadas para enviar avisos ao celular da equipe. Apagar desliga todos os avisos.'}); }
+    pushCarregado = true; console.log(`Avisos: ${inscricoes.filter(i => i.ativo).length} aparelho(s) inscrito(s)`);
+  } catch (e) { console.error('Avisos (carga):', e.message.slice(0, 160)); }
+}
+if (!chavesPush.pub && pushCarregado) Object.assign(chavesPush, gerarChaves());   // sem Notion: chaves só desta execução
+async function pollAlertas() {
+  if (!NOTION_TOKEN || !NOTION_DB) return;
+  await carregarPush();
+  try {
+    const desde = new Date(Date.now() - 14 * 864e5).toISOString();
+    const [al, rl, mc] = await Promise.all([
+      nQuery({and: [{property: 'Rotina ID', rich_text: {equals: 'alerta'}}, {property: 'Início', date: {on_or_after: desde}}]}, [{property: 'Início', direction: 'descending'}], 60),
+      nQuery({property: 'Rotina ID', rich_text: {equals: 'radar-lista'}}, [{property: 'Início', direction: 'descending'}], 1),
+      nQuery({property: 'Rotina ID', rich_text: {equals: 'monitor-cripto'}}, [{timestamp: 'last_edited_time', direction: 'descending'}], 1)]);
+    alertas = al; radar = rl[0] || null; monitorCripto = mc[0] || null; painelNotion = 'ok';
+    if (!pushCarregado) return;
+    for (const a of al.filter(a => a.status === 'Fazendo' && !avisados.has(a.pg))) {
+      avisados.add(a.pg);
+      const p = pubAlerta(a), recente = Date.now() - a.inicio < 12 * 3600e3;
+      if (recente) {
+        const corpo = [p.par && p.corretora ? `${p.par} · ${p.corretora}` : '', p.preco ? `Preço ${p.preco}${p.hora ? ' (' + p.hora + ')' : ''}` : '', p.faixa ? 'Faixa ' + p.faixa : '', p.invalidacao ? 'Invalida ' + p.invalidacao : ''].filter(Boolean).join(' · ') || a.resumo.slice(0, 200);
+        const r = await avisar(p.para === 'equipe' ? null : INVEST, {titulo: a.titulo || `${p.ativo} · ${p.estado}`, corpo: corpo.slice(0, 240), tag: a.pg, grande: true, url: '/?app=1&alerta=' + a.pg});
+        console.log(`Alerta "${a.titulo}": aviso enviado a ${r.ok} de ${r.alvo} aparelho(s)`);
+      }
+      const r = await fetch(NAPI + '/v1/pages/' + a.pg, {method: 'PATCH', signal: AbortSignal.timeout(15000), headers: nHead(),
+        body: JSON.stringify({properties: {'Status': {select: {name: 'Concluída'}}, 'Fim': {date: {start: new Date().toISOString()}}}})}).catch(() => null);
+      if (r && r.ok) a.status = 'Concluída';
+    }
+  } catch (e) { if (painelNotion !== 'erro') console.error('Painel (Notion):', e.message.slice(0, 160)); painelNotion = 'erro'; }
+}
+setTimeout(pollAlertas, 5000); setInterval(pollAlertas, 60000);
+
+function painel(user) {
+  const now = Date.now(), dia = 864e5;
+  const rotinas = FUNC.flatMap(f => agenda(f, now).map(({slot, ...i}) => ({...i, func: f.id, nome_func: f.nome}))).sort((a, b) => a.hora.localeCompare(b.hora));
+  const apr = aprovacoes(), F = financeiro, soma = l => l.reduce((t, x) => t + Number(x.valor || 0), 0);
+  const visiveis = alertas.map(pubAlerta).filter(a => alertaVisivel(a, user));
+  return {
+    agora: now, nome: user.nome || user.email, invest: podeInvest(user), notion: NOTION_TOKEN ? (painelNotion || (notionOk ? 'ok' : 'lendo')) : 'desligado',
+    push: {pronto: !!chavesPush.pub, aparelhos: inscricoes.filter(i => i.ativo && i.email === user.email).length},
+    venus: {
+      aprovacoes: {n: apr.length, itens: apr.slice(0, 6).map(x => ({tipo: x.tipo, titulo: x.titulo, func: byId[x.func]?.nome || x.func, t: x.t}))},
+      recados: {n: recados.filter(r => !r.visto).length, itens: recados.filter(r => !r.visto).slice(-3).reverse().map(r => ({nome: r.nome, assunto: r.assunto, t: r.t}))},
+      tarefas: {fila: tasks.filter(t => t.status === 'fila').length, andamento: tasks.filter(t => t.status === 'andamento').length, erros: tasks.filter(t => t.status === 'erro' && now - (t.concluida || 0) < dia).length},
+      computador: now - workerSeen < 60000, ia: !!AI_KEY,
+      equipe: FUNC.map(f => ({id: f.id, nome: f.nome, cargo: f.cargo, emTurno: emTurno(f), atividade: (tasks.find(t => t.func === f.id && t.status === 'andamento') || {}).titulo || rotinaAtual(f, now)?.nome || null})),
+      rotinas: rotinas.map(r => ({hora: r.hora, nome: r.nome, func: r.nome_func, status: r.status, resumo: (r.resumo || '').slice(0, 300)})),
+      financeiro: !ASAAS_KEY ? null : !F ? {lendo: true} : F.erro && !F.vencidas ? {erro: F.erro} : {quando: F.quando, erro: F.erro || null,
+        vencidas: {n: F.vencidas.length, total: soma(F.vencidas)}, aVencer: {n: F.aVencer.length, total: soma(F.aVencer)}, recebido: F.recebido,
+        maiores: F.vencidas.slice().sort((a, b) => b.valor - a.valor).slice(0, 4).map(x => ({cliente: x.cliente, valor: x.valor, dias: x.dias}))},
+      alertas: visiveis.filter(a => a.para === 'equipe').slice(0, 10)
+    },
+    investimentos: !podeInvest(user) ? null : {
+      radar: radar ? {quando: radar.dados.quando || radar.inicio, titulo: radar.titulo, resumo: radar.resumo, ...radar.dados} : null,
+      monitor: monitorCripto ? {quando: monitorCripto.editado, resumo: monitorCripto.resumo} : null,
+      alertas: visiveis.filter(a => a.para === 'invest').slice(0, 30)
+    }
+  };
+}
+
 /* ---------- http ---------- */
 const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' blob: data:; frame-ancestors 'self' https://venustecnologia.com.br https://*.venustecnologia.com.br";
 async function readJSON(req, max = 8192) {
@@ -717,7 +851,7 @@ http.createServer(async (req, res) => {
   const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   try {
     if (req.method === 'GET') {
-      if (STATIC[path]) { const [buf, type] = files[path]; return send(200, buf, type, path === '/' ? {'Content-Security-Policy': CSP} : {'Cache-Control': 'public, max-age=300'}); }
+      if (STATIC[path]) { const [buf, type] = files[path]; return send(200, buf, type, path === '/' ? {'Content-Security-Policy': CSP} : path === '/sw.js' || path === '/painel.js' ? {'Cache-Control': 'no-cache'} : {'Cache-Control': 'public, max-age=300'}); }
       const asset = /^\/(vendor|models)\/((?:[\w-]+\/)*[\w.-]+\.(js|glb|png))$/.exec(path);
       if (asset && !path.includes('..')) {
         if (!assets.has(path)) { try { assets.set(path, readFileSync(pub(path.slice(1)))); } catch { return send(404, {}); } }
@@ -758,6 +892,15 @@ http.createServer(async (req, res) => {
       if (path === '/api/aprovacoes') {
         if (!user) return send(401, {erro: 'Faça login'});
         return send(200, {itens: aprovacoes(), execucoes: tasks.filter(t => t.execucao && Date.now() - (t.revisaoQuando || 0) < 72 * 3600e3).sort((a, b) => b.revisaoQuando - a.revisaoQuando).slice(0, 15).map(t => ({id: t.id, func: t.func, titulo: t.titulo, estado: t.execucao, resultado: t.execResultado || '', por: t.revisaoPor, t: t.revisaoQuando})), executor: !!(NOTION_TOKEN && NOTION_DB), nuvem: !!AI_KEY, computador: Date.now() - workerSeen < 60000, asaas: ASAAS_KEY ? (financeiro && !financeiro.erro ? 'ok' : financeiro ? 'erro' : 'lendo') : 'desligado'});
+      }
+      if (path === '/api/painel') {
+        if (!user) return send(401, {erro: 'Faça login'});
+        return send(200, painel(user));
+      }
+      if (path === '/api/push/chave') {
+        if (!user) return send(401, {erro: 'Faça login'});
+        await carregarPush();
+        return send(200, {chave: chavesPush.pub || null});
       }
       if (path === '/api/tasks') {
         if (!user) return send(401, {erro: 'Faça login'});
@@ -849,6 +992,29 @@ http.createServer(async (req, res) => {
     }
 
     if (!user) return send(401, {erro: 'Faça login'});
+    if (path === '/api/push/inscrever') {
+      const {sub, aparelho} = await readJSON(req, 4096);
+      let host = ''; try { host = new URL(sub.endpoint).hostname; } catch {}
+      if (!sub || typeof sub.endpoint !== 'string' || !sub.endpoint.startsWith('https://') || !PUSH_HOSTS.test(host) || !sub.keys || !/^[\w-]{80,100}$/.test(sub.keys.p256dh || '') || !/^[\w-]{16,30}$/.test(sub.keys.auth || ''))
+        return send(400, {erro: 'Inscrição inválida.'});
+      await carregarPush();
+      let i = inscricoes.find(x => x.sub.endpoint === sub.endpoint);
+      if (!i) { i = {id: randomUUID(), t: Date.now()}; inscricoes.push(i); }
+      Object.assign(i, {email: user.email, nome: user.nome || user.email, sub: {endpoint: sub.endpoint, keys: {p256dh: sub.keys.p256dh, auth: sub.keys.auth}}, aparelho: String(aparelho || '').slice(0, 60), ativo: true});
+      save(); salvarInscricao(i);
+      return send(201, {ok: true, aparelhos: inscricoes.filter(x => x.ativo && x.email === user.email).length});
+    }
+    if (path === '/api/push/sair') {
+      const {endpoint} = await readJSON(req, 2048);
+      const i = inscricoes.find(x => x.sub.endpoint === endpoint && x.email === user.email);
+      if (i && i.ativo) { i.ativo = false; save(); salvarInscricao(i); }
+      return send(200, {ok: true});
+    }
+    if (path === '/api/push/teste') {
+      if (!gasta('teste:' + user.email, 20)) return send(429, {erro: 'Limite de testes por hoje.'});
+      const r = await avisar([user.email], {titulo: 'Aviso de teste · Venus', corpo: 'Os avisos estão chegando neste aparelho. Os alertas de verdade abrem em tela cheia.', tag: 'teste', grande: true, url: '/?app=1&teste=1'});
+      return send(200, r);
+    }
     if (path === '/api/reunioes/convocar') {
       const {tipo} = await readJSON(req, 256);
       const def = REUNIOES.find(d => d.id === tipo); if (!def) return send(400, {erro: 'Reunião inválida'});
