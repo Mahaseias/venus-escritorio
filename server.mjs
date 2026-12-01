@@ -67,7 +67,7 @@ function save() {
 function prune() {
   const now = Date.now();
   for (const [k, v] of sessions) if (now - v.time > 600000) sessions.delete(k);
-  for (const t of tasks) if (t.status === 'andamento' && now - t.iniciada > TASK_TIMEOUT_MIN * 60000) {
+  for (const t of tasks) if (t.status === 'andamento' && t.onde !== 'github' && now - t.iniciada > TASK_TIMEOUT_MIN * 60000) {
     t.status = 'erro'; t.resultado = 'Tempo esgotado sem resposta do worker.'; t.concluida = now; save();
   }
   if (tasks.length > 500) { tasks = tasks.slice(-500); save(); }
@@ -137,7 +137,7 @@ async function carregarNotion() {
     const pn = await busca({property: 'Rotina ID', rich_text: {equals: 'painel-aprovacoes'}});
     if (pn[0]) Object.assign(painelApr, {pg: pn[0].pg, vistos: pn[0].vistos || []});
     for (const d of [...recentes, ...ags, ...tfs]) {
-      if (d.criada && d.func && d.texto) { if (d.status === 'andamento') d.status = 'fila'; }   // o que estava em execução quando o servidor reiniciou volta para a fila
+      if (d.criada && d.func && d.texto) { if (d.status === 'andamento' && d.onde !== 'github') d.status = 'fila'; }   // o que estava em execução quando o servidor reiniciou volta para a fila
       const lista = d.criada && d.func && d.texto ? tasks : d.perfil ? agentesNovos : d.tipo ? reunioes : recados;
       if (!lista.some(x => x.id === d.id)) lista.push(d);
     }
@@ -465,6 +465,60 @@ setTimeout(tickFinanceiro, 20000); setInterval(tickFinanceiro, 600000);
    Com o computador da Venus desligado, a tarefa não fica parada: o próprio servidor pede o trabalho à IA.
    Vale para o que se resolve em texto. A entrega não é enviada nem publicada: fica aguardando revisão. */
 const NUVEM_DIA = Number(process.env.NUVEM_DAILY_LIMIT || 60);
+/* ---------- Desenvolvedor na nuvem: código sem depender do computador de casa ----------
+   O desenvolvedor pede a alteração com a ferramenta alterar_codigo. O escritório dispara uma automação no GitHub
+   (.github/workflows/caio.yml do repositório), que edita os arquivos num ramo caio/<id da tarefa>. Quando termina,
+   o escritório abre o pedido de revisão (PR). NADA entra no ar aqui: quem aprova e publica é uma pessoa da Venus. */
+const CAIO_TOKEN = (process.env.GITHUB_TOKEN_CAIO || '').trim();
+const CAIO_REPO = (process.env.CAIO_REPO || 'Mahaseias/sendzap').trim();
+const CAIO_API = process.env.CAIO_GITHUB_API || 'https://api.github.com';
+const CAIO_WF = (process.env.CAIO_WORKFLOW || 'caio.yml').trim();
+const CAIO_OK = !!CAIO_TOKEN && /^[\w.-]+\/[\w.-]+$/.test(CAIO_REPO);
+const CODIGO_TOOL = {name: 'alterar_codigo', description: `Pede uma alteração de código no repositório ${CAIO_REPO} (Venora CRM, API, painel adm e sites da Venus). Um executor na nuvem lê o repositório, edita os arquivos e o resultado vira um pedido de revisão (PR) no GitHub. Nada vai ao ar: uma pessoa da Venus revisa e aprova. Use quando a tarefa pede criar, mudar ou corrigir código. Não use para perguntas, planos, análises ou textos.`,
+  input_schema: {type: 'object', required: ['instrucoes'], properties: {instrucoes: {type: 'string', description: 'Instruções completas e autossuficientes para quem vai editar o código, que não vê esta conversa: o que mudar, onde (produto, tela, rota ou arquivo, se souber), o resultado esperado e o que NÃO pode ser mexido.'}}}};
+async function gh(rota, opt = {}) {
+  const r = await fetch(CAIO_API + '/repos/' + CAIO_REPO + rota, {method: opt.method || 'GET', signal: AbortSignal.timeout(20000),
+    headers: {authorization: 'Bearer ' + CAIO_TOKEN, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'venus-escritorio', ...(opt.body ? {'content-type': 'application/json'} : {})},
+    body: opt.body ? JSON.stringify(opt.body) : undefined});
+  const j = r.status === 204 ? {} : await r.json().catch(() => ({}));
+  return {ok: r.ok, status: r.status, j};
+}
+async function dispararCodigo(t, instrucoes) {
+  const pedido = `Pedido original de ${t.autor}:\n${String(t.texto || '').slice(0, 5000)}\n\nInstruções do desenvolvedor:\n${String(instrucoes || '').slice(0, 9000)}`;
+  const r = await gh(`/actions/workflows/${CAIO_WF}/dispatches`, {method: 'POST', body: {ref: 'main', inputs: {tarefa: t.id, titulo: String(t.titulo || 'Alteração').replace(/\s+/g, ' ').slice(0, 100), pedido}}});
+  if (!r.ok) throw new Error(r.status === 404 ? 'a automação do Caio ainda não existe no repositório, ou a chave do GitHub não enxerga esse repositório' : r.status === 401 || r.status === 403 ? 'a chave do GitHub foi recusada ou não tem permissão de Actions' : 'GitHub respondeu ' + r.status + ' ' + String(r.j?.message || '').slice(0, 120));
+}
+let ghOcupado = false;
+async function tickGithub() {
+  if (!CAIO_OK || ghOcupado || !notionCarregado) return;
+  const pend = tasks.filter(t => t.status === 'andamento' && t.onde === 'github');
+  if (!pend.length) return;
+  ghOcupado = true;
+  try {
+    const lista = await gh(`/actions/workflows/${CAIO_WF}/runs?event=workflow_dispatch&per_page=40`);
+    if (!lista.ok) throw new Error('lista de execuções: HTTP ' + lista.status);
+    for (const t of pend) {
+      const min = (Date.now() - (t.iniciada || 0)) / 60000, ramo = 'caio/' + t.id;
+      const run = (lista.j.workflow_runs || []).find(r => r.display_title === 'caio-' + t.id);
+      const fim = (status, texto, extra = {}) => { Object.assign(t, {status, resultado: texto.slice(0, 20000), concluida: Date.now(), ...extra}); save(); salvarTarefa(t); console.log(`GitHub: tarefa de ${t.func} ${status}`); };
+      if (!run) { if (min > 10) fim('erro', 'A automação no GitHub não começou em 10 minutos. Tente de novo; se repetir, confira a aba Actions do repositório.'); continue; }
+      if (run.status !== 'completed') { if (min > 60) fim('erro', `A alteração passou de 60 minutos sem terminar. Registro: ${run.html_url}`); continue; }
+      if (run.conclusion !== 'success') { fim('erro', `A automação no GitHub terminou com falha (${run.conclusion}). Registro: ${run.html_url}`); continue; }
+      const br = await gh('/branches/' + encodeURIComponent(ramo));
+      if (br.status === 404) { fim('concluida', `Analisei o repositório e não alterei nenhum arquivo. O motivo está no registro da execução: ${run.html_url}`, {revisao: 'pendente'}); continue; }
+      if (!br.ok) throw new Error('ramo: HTTP ' + br.status);
+      const resumo = String(br.j?.commit?.commit?.message || '').split('\n').slice(1).join('\n').trim();
+      let pr = await gh('/pulls', {method: 'POST', body: {title: ('Caio: ' + (t.titulo || 'alteração')).slice(0, 120), head: ramo, base: 'main',
+        body: `Pedido feito no escritório por ${t.autor}.\n\n**Pedido**\n${String(t.texto || '').slice(0, 3000)}\n\n**O que o Caio fez**\n${resumo || '(sem resumo)'}\n\nAlteração escrita por IA: revise antes de aprovar. Registro da execução: ${run.html_url}`}});
+      if (pr.status === 422) { const ja = await gh(`/pulls?state=all&head=${encodeURIComponent(CAIO_REPO.split('/')[0] + ':' + ramo)}`); pr = {ok: !!ja.j?.[0], j: ja.j?.[0] || {}, status: ja.status}; }
+      if (!pr.ok) throw new Error('abrir o pedido de revisão: HTTP ' + pr.status + ' ' + String(pr.j?.message || '').slice(0, 120));
+      fim('concluida', `Alteração pronta para a sua revisão. Nada foi publicado.\n\nPedido de revisão: ${pr.j.html_url}\n\n${resumo || ''}\n\nPara colocar no ar: revise o pedido no GitHub, faça o merge e publique no Render.`, {revisao: 'pendente', pr: pr.j.html_url});
+    }
+  } catch (e) { console.error('GitHub (Caio):', String(e.message).slice(0, 200)); }
+  ghOcupado = false;
+}
+setInterval(tickGithub, Number(process.env.CAIO_TICK_MS || 30000));
+
 let nuvemDia = '', nuvemN = 0, nuvemOcupada = false;
 async function tickNuvem() {
   if (!AI_KEY || nuvemOcupada || !notionCarregado || Date.now() - workerSeen < 60000) return;
@@ -477,8 +531,15 @@ async function tickNuvem() {
   nuvemN++; nuvemOcupada = true; t.status = 'andamento'; t.iniciada = Date.now(); t.onde = 'nuvem'; save();
   const f = byId[t.func];
   try {
-    const out = await anthropic({model: CHAT_MODEL, max_tokens: 4000, messages: [{role: 'user', content: `Tarefa pedida por ${t.autor}:\n\n${t.texto}`}],
+    const codigo = CAIO_OK && f.setor === 'dev';
+    const out = await anthropic({model: CHAT_MODEL, max_tokens: 4000, ...(codigo ? {tools: [CODIGO_TOOL]} : {}), messages: [{role: 'user', content: `Tarefa pedida por ${t.autor}:\n\n${t.texto}`}],
       system: `${f.instrucoes || ''}\n\nVocê é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA do escritório virtual da empresa. Sobre você: ${f.bio} Suas atribuições: ${(f.faz || []).join('; ')}.\n\n${finDe(f)}Alinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}\n\nCOMO EXECUTAR ESTA TAREFA\n- Você está executando na nuvem, só com o que está neste texto. NÃO tem internet, arquivos, e-mail, Notion, código nem sistemas. Não diga que pesquisou, enviou, publicou, conferiu ou alterou nada.\n- Entregue o trabalho pronto para uso, em português do Brasil: o texto final (e-mail, proposta, post, resumo, roteiro, plano), não uma descrição do que faria.\n- Não invente dados, números, preços, clientes ou prazos. Onde faltar informação, deixe [entre colchetes] o que o responsável precisa preencher.\n- Sua entrega vai para a tela Aprovações. Nada sai da Venus sem um responsável aprovar.\n- Se parte da tarefa exigir acesso que você não tem aqui, faça o que der e termine com a seção "Precisa de você", listando exatamente o que falta e quem precisa fazer.\n- Sem introdução e sem despedida. Use títulos curtos e listas só quando ajudarem.`}, 150000);
+    const uso = codigo && (out.content || []).find(c => c.type === 'tool_use' && c.name === 'alterar_codigo' && String(c.input?.instrucoes || '').trim().length > 20);
+    if (uso) {
+      await dispararCodigo(t, uso.input.instrucoes);
+      t.onde = 'github'; t.iniciada = Date.now(); nuvemOcupada = false; save(); salvarTarefa(t);
+      console.log(`Nuvem: tarefa de ${f.id} enviada ao GitHub`); return;
+    }
     t.resultado = (out.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').trim().slice(0, 20000) || '(sem conteúdo)';
     t.status = 'concluida'; t.revisao = 'pendente';
   } catch (e) { t.status = 'erro'; t.resultado = /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : 'Não foi possível executar na nuvem agora: ' + e.message.slice(0, 160); console.error('Nuvem:', e.message.slice(0, 160)); }
