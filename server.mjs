@@ -193,6 +193,8 @@ function agora(d = new Date()) {
   return {dow: DOW.indexOf(p.weekday), min: Number(p.hour) * 60 + Number(p.minute)};
 }
 const toMin = s => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
+const TAREFA_ESPERA_TURNO = process.env.TAREFAS_RESPEITAM_TURNO === '1';
+const podeRodarTarefa = f => !TAREFA_ESPERA_TURNO || emTurno(f);
 function emTurno(f, d) {
   const t = f.turno; if (!t) return true;
   const {dow, min} = agora(d), a = toMin(t.inicio), b = toMin(t.fim), dias = t.dias || [0, 1, 2, 3, 4, 5, 6];
@@ -361,7 +363,7 @@ ${feitas}
 Como conversar:
 - Fale em português do Brasil, em primeira pessoa, com naturalidade e frases curtas, como um colega de trabalho. Sem listas longas a não ser que peçam.
 - Nesta conversa você pensa, responde, planeja, revisa e redige textos. Você NÃO tem acesso direto a e-mail, Notion, arquivos, internet ou sistemas daqui do chat. Nunca diga que fez, enviou, publicou ou conferiu algo que não fez.
-- Quando a pessoa pedir um trabalho que precise de execução de verdade (pesquisar, mexer em arquivos ou código, preparar material completo), use a ferramenta criar_tarefa: ela coloca o pedido na sua fila, e ele é executado no seu turno. Se o computador da Venus estiver ligado, roda lá com acesso completo; se não, roda na nuvem, só em texto (sem internet, arquivos, e-mail ou sistemas), e a entrega fica na tela Aprovações para um responsável revisar. Antes de criar, confirme o pedido se estiver vago. Depois de criar, diga que entrou na fila e que o resultado vai para Aprovações.
+- Quando a pessoa pedir um trabalho que precise de execução de verdade (pesquisar, mexer em arquivos ou código, preparar material completo), use a ferramenta criar_tarefa: ela coloca o pedido na sua fila${TAREFA_ESPERA_TURNO ? ', e ele é executado no seu turno' : ' e ele começa em instantes: pedido de Mahaseias, Guilherme ou Amanda é obrigatório e prioritário, com ou sem turno. Nunca diga que vai esperar o turno'}. Se o computador da Venus estiver ligado, roda lá com acesso completo; se não, roda na nuvem, só em texto (sem internet, arquivos, e-mail ou sistemas), e a entrega fica na tela Aprovações para um responsável revisar. Antes de criar, confirme o pedido se estiver vago. Depois de criar, diga que entrou na fila e que o resultado vai para Aprovações.
 - Se perguntarem algo que você não sabe (dados de clientes, números, o que outro colega fez), diga que não tem essa informação aqui.
 - Se perguntarem, você é um agente de IA (modelo Claude) com esse papel na Venus. Não finja ser uma pessoa.
 - Qualquer coisa que altere algo (enviar, publicar, mudar código ou configuração, gastar) só acontece com aprovação de um responsável da Venus.${f.setor === 'dev' ? `
@@ -380,7 +382,7 @@ const DISTRIBUIR_TOOL = () => ({name: 'distribuir_tarefas', description: 'Cria t
     agente: {type: 'string', enum: FUNC.filter(x => !x.coordena).map(x => x.id), description: 'Quem executa. ' + FUNC.filter(x => !x.coordena).map(x => `${x.id} = ${x.nome}, ${x.cargo}`).join('; ')},
     descricao: {type: 'string', description: 'Pedido completo e autossuficiente: contexto, o que entregar, formato e limites. A primeira linha é o título. Quem executa não vê esta conversa.'}}}}}}});
 const equipeParaCoordenar = () => FUNC.filter(x => !x.coordena).map(x => { const fila = tasks.filter(t => t.func === x.id), n = st => fila.filter(t => t.status === st).length;
-  return `- ${x.nome} (id ${x.id}), ${x.cargo}. Faz: ${(x.faz || []).join('; ')}. Turno: ${turnoTexto(x.turno)}; agora ${emTurno(x) ? 'no turno' : 'fora do turno'}. Fila: ${n('fila')} esperando, ${n('andamento')} em andamento, ${fila.filter(t => t.status === 'concluida' && t.revisao === 'pendente').length} entregas esperando aprovação, ${fila.filter(t => t.status === 'erro' && Date.now() - (t.concluida || 0) < 864e5).length} com erro nas últimas 24 h.`; }).join('\n');
+  return `- ${x.nome} (id ${x.id}), ${x.cargo}. Faz: ${(x.faz || []).join('; ')}. Turno: ${turnoTexto(x.turno)}; agora ${emTurno(x) ? 'no turno' : 'fora do turno'}${TAREFA_ESPERA_TURNO ? '' : ' (tarefa pedida pela equipe da Venus roda na hora mesmo assim)'}. Fila: ${n('fila')} esperando, ${n('andamento')} em andamento, ${fila.filter(t => t.status === 'concluida' && t.revisao === 'pendente').length} entregas esperando aprovação, ${fila.filter(t => t.status === 'erro' && Date.now() - (t.concluida || 0) < 864e5).length} com erro nas últimas 24 h.`; }).join('\n');
 const AGENTE_TOOL = () => ({name: 'propor_agente', description: 'Propõe a criação de um novo agente (funcionário de IA) no escritório. A proposta fica aguardando a aprovação de um responsável da Venus na tela Reuniões; só depois o agente aparece na equipe. Use quando alguém da equipe pedir um agente novo e o perfil já estiver combinado.',
   input_schema: {type: 'object', required: ['nome', 'cargo', 'setor', 'genero', 'turno_inicio', 'turno_fim', 'bio', 'faz', 'instrucoes'], properties: {
     nome: {type: 'string', description: 'Nome e sobrenome fictícios'}, cargo: {type: 'string'}, setor: {type: 'string', enum: SETORES.map(s => s.id), description: 'Sala onde trabalha. Cada sala comporta ' + POR_SALA + ' agentes.'},
@@ -551,15 +553,15 @@ async function tickGithub() {
 }
 setInterval(tickGithub, Number(process.env.CAIO_TICK_MS || 30000));
 
-let nuvemDia = '', nuvemN = 0, nuvemOcupada = false;
+let nuvemDia = '', nuvemN = 0, nuvemOcupada = false, nuvemAviso = '';
 async function tickNuvem() {
   if (!AI_KEY || nuvemOcupada || !notionCarregado || Date.now() - workerSeen < 60000) return;
   prune();
   const ocupados = new Set(tasks.filter(t => t.status === 'andamento').map(t => t.func));
-  const t = tasks.filter(t => t.status === 'fila' && byId[t.func] && emTurno(byId[t.func]) && !ocupados.has(t.func)).sort((a, b) => (a.ordem ?? a.criada) - (b.ordem ?? b.criada))[0];
+  const t = tasks.filter(t => t.status === 'fila' && byId[t.func] && podeRodarTarefa(byId[t.func]) && !ocupados.has(t.func)).sort((a, b) => (a.ordem ?? a.criada) - (b.ordem ?? b.criada))[0];
   if (!t) return;
   const hoje = ymd(new Date()); if (hoje !== nuvemDia) { nuvemDia = hoje; nuvemN = 0; }
-  if (nuvemN >= NUVEM_DIA) return;
+  if (nuvemN >= NUVEM_DIA) { if (nuvemAviso !== hoje) { nuvemAviso = hoje; console.error(`Nuvem: limite de ${NUVEM_DIA} tarefas por dia atingido; as próximas ficam na fila até amanhã`); } return; }
   nuvemN++; nuvemOcupada = true; t.status = 'andamento'; t.iniciada = Date.now(); t.onde = 'nuvem'; save();
   const f = byId[t.func];
   try {
@@ -608,14 +610,14 @@ async function conversar(f, user, hist) {
           if (!alvo || alvo.coordena || desc.length < 3) { erros.push(`"${String(x?.agente)}": agente ou descrição inválidos`); continue; }
           const igual = tarefaRecente(alvo.id, desc); if (igual) { repetidas++; feitas.push(`${alvo.nome}: "${igual.titulo}" JÁ ESTAVA na fila (não criei de novo)`); continue; }
           const t = novaTarefa(alvo.id, desc, `${user.nome || user.email} (via ${f.nome.split(' ')[0]})`); criadas.push(`${alvo.nome.split(' ')[0]}: ${t.titulo}`);
-          feitas.push(`${alvo.nome}: "${t.titulo}" (${emTurno(alvo) ? 'no turno, começa em instantes' : 'fora do turno, roda quando o turno começar'})`); }
+          feitas.push(`${alvo.nome}: "${t.titulo}" (${podeRodarTarefa(alvo) ? 'começa em instantes, é prioridade' : 'fora do turno, roda quando o turno começar'})`); }
         return {type: 'tool_result', tool_use_id: u.id, is_error: !feitas.length, content: `${feitas.length ? 'Distribuído:\n' + feitas.join('\n') : 'Nada foi distribuído.'}${erros.length ? '\nNão distribuído: ' + erros.join('; ') : ''}\n${Date.now() - workerSeen < 60000 ? 'O computador da Venus está ligado e executa com acesso completo.' : 'O computador da Venus está desligado: as tarefas rodam na nuvem, só em texto.'} As entregas vão para a tela Aprovações.`};
       }
       const d = String(u.input?.descricao || '').trim().slice(0, 8000);
       if (u.name !== 'criar_tarefa' || d.length < 3) return {type: 'tool_result', tool_use_id: u.id, is_error: true, content: 'Descrição inválida.'};
       const igual = tarefaRecente(f.id, d); if (igual) { repetidas++; return {type: 'tool_result', tool_use_id: u.id, content: `Essa tarefa já está na fila ("${igual.titulo}"). Não criei de novo. Responda ao usuário em texto.`}; }
       const t = novaTarefa(f.id, d, `${user.nome || user.email} (via conversa)`); criadas.push(t.titulo);
-      return {type: 'tool_result', tool_use_id: u.id, content: `Tarefa criada na fila: "${t.titulo}". ${emTurno(f) ? 'Você está no turno.' : 'Você está fora do turno; ela roda quando o turno começar.'} ${Date.now() - workerSeen < 60000 ? '' : 'O computador da Venus está desligado: ela roda na nuvem, só em texto, e a entrega vai para a tela Aprovações.'}`};
+      return {type: 'tool_result', tool_use_id: u.id, content: `Tarefa criada na fila: "${t.titulo}". ${podeRodarTarefa(f) ? 'Ela começa em instantes: pedido da equipe da Venus é prioridade, com ou sem turno.' : 'Você está fora do turno; ela roda quando o turno começar.'} ${Date.now() - workerSeen < 60000 ? '' : 'O computador da Venus está desligado: ela roda na nuvem, só em texto, e a entrega vai para a tela Aprovações.'}`};
     })});
   }
   // A IA às vezes só usa a ferramenta e não escreve nada: a resposta nunca fica vazia.
@@ -1106,7 +1108,7 @@ http.createServer(async (req, res) => {
       if (!bearerOk(req)) return send(401, {});
       workerSeen = Date.now(); prune();
       const ocupados = new Set(tasks.filter(t => t.status === 'andamento').map(t => t.func));
-      const prontas = tasks.filter(t => t.status === 'fila' && byId[t.func] && emTurno(byId[t.func]) && !ocupados.has(t.func));
+      const prontas = tasks.filter(t => t.status === 'fila' && byId[t.func] && podeRodarTarefa(byId[t.func]) && !ocupados.has(t.func));
       prontas.sort((a, b) => (a.ordem ?? a.criada) - (b.ordem ?? b.criada));
       const t = prontas[0];
       if (!t) return send(200, {tarefa: null});
