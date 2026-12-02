@@ -2,7 +2,7 @@
 import http from 'node:http';
 import {readFileSync, writeFileSync, renameSync, existsSync} from 'node:fs';
 import {timingSafeEqual, createHash, createHmac, randomBytes, scryptSync, randomUUID} from 'node:crypto';
-import {criarRepo} from './repo.mjs';
+import {criarRepo, FRANQUIA_USD} from './repo.mjs';
 const SEGREDO_LOCAL = randomBytes(32).toString('hex');
 
 /* ---------- arquivos públicos ---------- */
@@ -365,6 +365,7 @@ function proporAgente(d, user) {
 }
 async function anthropic(body, ms = 60000) {
   if (!X.liberado()) throw Object.assign(new Error('plano inativo'), {status: 402});
+  if (X.franquia && X.franquia().estourou) throw Object.assign(new Error('franquia de IA do mês esgotada'), {status: 402, franquia: true});
   if (typeof body.system === 'string') body.system = VENUS ? body.system : body.system.replaceAll('Venus Tecnologia', EMPRESA.nome).replaceAll('Venus', EMPRESA.nome);
   const r = await fetch(AI_BASE + '/v1/messages', {method: 'POST', signal: AbortSignal.timeout(ms),
     headers: {'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json'}, body: JSON.stringify(body)});
@@ -556,7 +557,7 @@ ${ETICA}`;
 const salvarReuniao = r => notionSalvar(r, {titulo: `Reunião: ${r.nome}`, rotina: 'reuniao-' + r.tipo, func: r.participantes[0] || SEC.id,
   resumo: `${r.resumo}${r.avisos.length ? '\nAvisos: ' + r.avisos.map(a => a.titulo).join('; ') : ''}${r.propostas.length ? '\nPropostas: ' + r.propostas.map(p => `${p.titulo} [${p.status}]`).join('; ') : ''}`});
 function tickReunioes() {
-  if (!AI_KEY || !notionCarregado || !X.liberado()) return;
+  if (!AI_KEY || !notionCarregado || !X.liberado() || (X.franquia && X.franquia().estourou)) return;
   const {dow, min} = agora(), d = hoje();
   for (const def of REUNIOES) {
     const atraso = min - toMin(def.hora);
@@ -732,7 +733,7 @@ async function rota(req, res, url, path) {
       if (reuniaoAgora && !reuniaoAgora.pronta) return send(409, {erro: 'Já existe uma reunião em andamento.'});
       if (!gasta('convocar', 6)) return send(429, {erro: 'Limite de reuniões convocadas por dia atingido.'});
       try { const r = await fazerReuniao(def, user.nome || user.email); return send(201, pubReuniao(r)); }
-      catch (e) { return send(502, {erro: /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : 'Não foi possível fazer a reunião agora.'}); }
+      catch (e) { return send(e.franquia ? 402 : 502, {erro: e.franquia ? 'A franquia de IA deste mês acabou. Ela renova no dia 1º.' : /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : 'Não foi possível fazer a reunião agora.'}); }
     }
     if (path === '/api/propostas') {
       const {reuniao, proposta, acao} = await readJSON(req, 512);
@@ -831,7 +832,7 @@ async function rota(req, res, url, path) {
         return send(200, msg);
       } catch (e) {
         hist.pop(); console.error('Chat:', e.status || '', e.message);
-        const m = e.status === 402 ? 'O período de teste terminou. Fale com o Comercial para ativar o plano.' : /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : e.status === 401 ? 'A chave da API foi recusada.' : 'Não consegui responder agora. Tente de novo em instantes.';
+        const m = e.franquia ? 'A franquia de IA deste mês acabou. Ela renova no dia 1º. Para continuar agora, fale com o Comercial e mude de plano.' : e.status === 402 ? 'O período de teste terminou. Fale com o Comercial para ativar o plano.' : /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : e.status === 401 ? 'A chave da API foi recusada.' : 'Não consegui responder agora. Tente de novo em instantes.';
         return send(502, {erro: m});
       }
     }
@@ -947,6 +948,14 @@ async function cadastro(req, res, url, path) {
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); let path = url.pathname, slug = 'venus';
   if (req.method === 'GET' && paginas[path]) { const [buf, type] = paginas[path]; res.writeHead(200, {'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...(path === '/criar' ? {'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' blob: data:"} : {})}); return res.end(buf); }
+  // visão da Venus (dona do produto): consumo de IA de cada empresa no mês. Só com o segredo do servidor.
+  if (path === '/api/venus/consumo') {
+    const esperado = Buffer.from(process.env.VENUS_ADMIN_TOKEN || ''), veio = Buffer.from(String(req.headers['x-venus-token'] || ''));
+    const json = (c, d) => { res.writeHead(c, {'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'}); res.end(JSON.stringify(d)); };
+    if (esperado.length < 24 || veio.length !== esperado.length || !timingSafeEqual(veio, esperado)) return json(404, {erro: 'Não encontrado'});
+    if (!repo.consumo) return json(200, {empresas: [], franquias: FRANQUIA_USD});
+    try { return json(200, {empresas: await repo.consumo(), franquias: FRANQUIA_USD}); } catch (e) { console.error('Consumo:', e.message); return json(502, {erro: 'Banco indisponível'}); }
+  }
   if (path === '/api/cadastro') return cadastro(req, res, url, path);
   const m = /^\/e\/([a-z0-9-]{3,40})(\/.*)?$/.exec(path);
   if (m) { slug = m[1]; path = m[2] || '/'; }

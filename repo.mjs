@@ -7,6 +7,13 @@ const SETORES = [
   {id: 'marketing', nome: 'Marketing', sala: 'Estúdio de marketing', cor: '#e5a5ee'},
   {id: 'dev', nome: 'Operações', sala: 'Sala de operações', cor: '#82d9db'}
 ];
+// Franquia de IA: cada plano inclui um teto mensal de custo de IA (em dólar, preço de tabela da Anthropic por milhão de tokens).
+// Ao atingir o teto, os agentes param até o mês virar ou o plano mudar. Dá para ajustar por empresa em limites.ia_mes_usd.
+const PRECO = {sonnet: [2, 10], haiku: [0.10, 0.50]};   // [entrada, saída]
+export const FRANQUIA_USD = {teste: 1.5, essencial: 8, equipe: 25, empresa: 60};
+const tipoModelo = m => /haiku/.test(m || '') ? 'haiku' : 'sonnet';
+const custoTokens = (k, entrada, saida) => (entrada * PRECO[k][0] + saida * PRECO[k][1]) / 1e6;
+const mesAtual = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit'}).format(new Date());
 const soDigitos = s => String(s || '').replace(/\D/g, '');
 function exibirFone(d) { d = d.replace(/^55/, ''); return d.length >= 10 ? `(${d.slice(0, 2)}) ${d.slice(2, -4)}-${d.slice(-4)}` : d; }
 
@@ -21,9 +28,14 @@ function montar(emp, usuarios, agentes, estado, extras) {
     reunioes: funcionarios.length > 1 ? [{id: 'alinhamento', nome: 'Alinhamento e estratégia', hora: '08:00', dias: [1, 2, 3, 4, 5], participantes: funcionarios.slice(0, 6).map(f => f.id),
       foco: 'Alinhar o dia: o que foi feito, o que falhou e por quê, recados da recepção e ideias para a empresa crescer.'}] : []};
   const lista = usuarios.map(u => ({email: String(u.email).toLowerCase(), nome: u.nome, hash: u.hash, papel: u.papel}));
+  let mes = mesAtual(), gasto = Number(extras.gastoMes) || 0;
+  const teto = () => Number((emp.limites || {}).ia_mes_usd) || FRANQUIA_USD[emp.plano] || FRANQUIA_USD.essencial;
+  const franquia = () => { if (mesAtual() !== mes) { mes = mesAtual(); gasto = 0; }
+    return {usado: Math.round(gasto * 1e4) / 1e4, limite: teto(), pct: Math.min(100, Math.round(gasto / teto() * 100)), estourou: gasto >= teto()}; };
+  const uso = (u, modelo) => { franquia(); gasto += custoTokens(tipoModelo(modelo), (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), u.output_tokens || 0); if (extras.uso) extras.uso(u, modelo); };
   const ativo = () => emp.status === 'ativa' && (emp.plano !== 'teste' || !emp.teste_ate || Date.now() < new Date(emp.teste_ate).getTime());
   return {cfg, X: {slug: emp.slug, estado, limites: emp.limites || {}, dominio: () => emp.dominio || '', definirDominio: async v => { await extras.gravaDominio(v); emp.dominio = v; }, usuarios: () => lista, liberado: ativo,
-    plano: () => ({plano: emp.plano, status: emp.status, ate: emp.teste_ate ? new Date(emp.teste_ate).getTime() : null, liberado: ativo()}), ...extras}};
+    plano: () => ({plano: emp.plano, status: emp.status, ate: emp.teste_ate ? new Date(emp.teste_ate).getTime() : null, liberado: ativo(), ia_pct: franquia().pct, ia_acabou: franquia().estourou}), ...extras, franquia, uso}};
 }
 
 function fake(arquivo) {
@@ -66,10 +78,20 @@ function neon(url) {
           [emp.id, a.slug, a.nome, a.cargo, a.setor, a.modelo, JSON.stringify(a.turno), JSON.stringify(a.perfil), JSON.stringify(a.funcoes), a.catalogo]);
       } catch (err) { await q('delete from empresas where id = $1', [emp.id]).catch(() => {}); throw err; }   // cadastro pela metade não fica no banco
     },
+    async consumo() {
+      const linhas = await q(`select e.slug, e.nome, e.plano, e.status, e.teste_ate, e.limites->>'ia_mes_usd' as ia_mes_usd, e.criado_em, coalesce(json_object_agg(u.tipo, u.n) filter (where u.tipo is not null), '{}')::jsonb as uso
+        from empresas e left join (select empresa_id, tipo, sum(n)::float8 as n from uso where dia >= date_trunc('month', now() at time zone 'America/Cuiaba')::date group by 1, 2) u on u.empresa_id = e.id
+        group by e.id order by e.criado_em desc`);
+      return linhas.map(e => { const t = e.uso || {}, gasto = ['sonnet', 'haiku'].reduce((v, k) => v + custoTokens(k, t['entrada_' + k] || 0, t['saida_' + k] || 0), 0), teto = Number(e.ia_mes_usd) || FRANQUIA_USD[e.plano] || FRANQUIA_USD.essencial;
+        return {slug: e.slug, nome: e.nome, plano: e.plano, status: e.status, teste_ate: e.teste_ate, criada: e.criado_em, chamadas: (t.chamadas_sonnet || 0) + (t.chamadas_haiku || 0), gasto_usd: Math.round(gasto * 1e4) / 1e4, teto_usd: teto, pct: Math.min(100, Math.round(gasto / teto * 100))}; });
+    },
     async carregar(slug) {
       const [emp] = await q('select * from empresas where slug = $1', [slug]); if (!emp) return null;
-      const [usuarios, agentes, est] = await Promise.all([q('select email, nome, hash, papel from usuarios where empresa_id = $1', [emp.id]),
-        q('select * from agentes where empresa_id = $1 and ativo order by criado_em', [emp.id]), q('select dados from estado where empresa_id = $1', [emp.id])]);
+      const [usuarios, agentes, est, usoMes] = await Promise.all([q('select email, nome, hash, papel from usuarios where empresa_id = $1', [emp.id]),
+        q('select * from agentes where empresa_id = $1 and ativo order by criado_em', [emp.id]), q('select dados from estado where empresa_id = $1', [emp.id]),
+        q(`select tipo, sum(n)::float8 as n from uso where empresa_id = $1 and dia >= date_trunc('month', now() at time zone 'America/Cuiaba')::date group by tipo`, [emp.id]).catch(() => [])]);
+      const tot = Object.fromEntries(usoMes.map(r => [r.tipo, Number(r.n) || 0]));
+      const gastoMes = ['sonnet', 'haiku'].reduce((v, k) => v + custoTokens(k, tot['entrada_' + k] || 0, tot['saida_' + k] || 0), 0);
       const pend = {}; let timer = null;
       const uso = (u, modelo) => { const k = /haiku/.test(modelo || '') ? 'haiku' : 'sonnet';
         pend['chamadas_' + k] = (pend['chamadas_' + k] || 0) + 1; pend['entrada_' + k] = (pend['entrada_' + k] || 0) + (u.input_tokens || 0); pend['saida_' + k] = (pend['saida_' + k] || 0) + (u.output_tokens || 0);
@@ -77,7 +99,7 @@ function neon(url) {
           for (const [t, n] of lote) await q(`insert into uso (empresa_id, dia, tipo, n) values ($1, (now() at time zone 'America/Cuiaba')::date, $2, $3) on conflict (empresa_id, dia, tipo) do update set n = uso.n + excluded.n`, [emp.id, t, n]).catch(e => console.error('Uso:', e.message)); }, 30000); };
       const salvar = st => q('insert into estado (empresa_id, dados, atualizado) values ($1, $2::jsonb, now()) on conflict (empresa_id) do update set dados = excluded.dados, atualizado = now()', [emp.id, JSON.stringify(st)]).catch(e => console.error(`Estado de ${slug}:`, e.message));
       const gravaDominio = async v => { try { await q('update empresas set dominio = $2 where id = $1', [emp.id, v || null]); } catch (e) { if (/23505|duplicate|HTTP 400/.test(e.message)) throw Object.assign(new Error('em uso'), {code: 'EM_USO'}); throw e; } };
-      return montar(emp, usuarios, agentes, est[0] ? est[0].dados : null, {salvar, uso, gravaDominio});
+      return montar(emp, usuarios, agentes, est[0] ? est[0].dados : null, {salvar, uso, gravaDominio, gastoMes});
     }};
 }
 
