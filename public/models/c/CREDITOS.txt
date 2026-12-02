@@ -1,0 +1,3 @@
+Personagens padrão (character-female-a..f e character-male-a..f):
+"Ultimate Modular Characters" e "Ultimate Modular Women", de Quaternius (https://quaternius.com), licença CC0 1.0 (domínio público).
+Adaptados pela Venus Tecnologia: cores, altura padrão do escritório, pose sentada e arquivo compactado.
