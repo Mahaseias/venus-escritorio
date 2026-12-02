@@ -326,6 +326,12 @@ function chatAllowed(email) {
   if (chatCount.size > 500) chatCount.clear();
   chatCount.set(k, n); return n <= CHAT_DAILY;
 }
+// Mesmo pedido para o mesmo agente nos últimos 30 minutos: é repetição (a IA às vezes chama a ferramenta duas vezes).
+const chaveTarefa = s => String(s || '').toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+function tarefaRecente(func, texto) {
+  const k = chaveTarefa(texto), kt = chaveTarefa(titulo(texto));
+  return tasks.find(t => t.func === func && Date.now() - t.criada < 30 * 60000 && t.status !== 'erro' && (chaveTarefa(t.texto) === k || chaveTarefa(t.titulo) === kt));
+}
 function novaTarefa(func, texto, autor, extra = {}) {
   const ultima = Math.max(0, ...tasks.filter(t => t.func === func && t.status === 'fila').map(t => t.ordem ?? t.criada));
   const t = {id: randomUUID(), func, texto, titulo: titulo(texto), autor, status: 'fila', criada: Date.now(), t: Date.now(), ordem: Math.max(Date.now(), ultima + 1), ...extra};
@@ -488,6 +494,29 @@ async function dispararCodigo(t, instrucoes) {
   const r = await gh(`/actions/workflows/${CAIO_WF}/dispatches`, {method: 'POST', body: {ref: 'main', inputs: {tarefa: t.id, titulo: String(t.titulo || 'Alteração').replace(/\s+/g, ' ').slice(0, 100), pedido}}});
   if (!r.ok) throw new Error(r.status === 404 ? 'a automação do Caio ainda não existe no repositório, ou a chave do GitHub não enxerga esse repositório' : r.status === 401 || r.status === 403 ? 'a chave do GitHub foi recusada ou não tem permissão de Actions' : 'GitHub respondeu ' + r.status + ' ' + String(r.j?.message || '').slice(0, 120));
 }
+// "Aprovar e executar" numa alteração de código: confere o pedido de revisão, faz o merge e dispara a publicação.
+// CAIO_DEPLOY_HOOKS liga cada pasta do repositório ao gancho de publicação do Render: "sendzap-app=https://api.render.com/deploy/...,superadmin=https://..."
+const CAIO_HOOKS = Object.fromEntries((process.env.CAIO_DEPLOY_HOOKS || '').split(',').map(p => p.trim().split('=')).filter(p => p.length >= 2 && /^https:\/\/api\.render\.com\/deploy\//.test(p.slice(1).join('='))).map(p => [p[0].replace(/^\/|\/$/g, ''), p.slice(1).join('=')]));
+async function publicarPR(t, quem) {
+  if (!CAIO_OK) return {ok: false, erro: 'A ligação com o GitHub não está configurada no servidor.'};
+  const n = Number(String(t.pr).match(/\/pull\/(\d+)/)?.[1]); if (!n) return {ok: false, erro: 'Não achei o número do pedido de revisão.'};
+  const pr = await gh('/pulls/' + n); if (!pr.ok) return {ok: false, erro: 'O GitHub não devolveu o pedido de revisão (HTTP ' + pr.status + ').'};
+  const arq = await gh(`/pulls/${n}/files?per_page=100`), arquivos = Array.isArray(arq.j) ? arq.j : [];
+  if (!pr.j.merged) {
+    if (pr.j.state !== 'open') return {ok: false, erro: 'Esse pedido de revisão foi fechado sem merge no GitHub.'};
+    const lacunas = arquivos.filter(a => /\[\s*preencher|TODO\s*:?\s*preencher|lorem ipsum/i.test(a.patch || '')).map(a => a.filename);
+    if (lacunas.length) return {ok: false, erro: `Não publiquei: a alteração ainda tem dados por preencher em ${lacunas.join(', ')}. Use Ajustar e passe os dados reais para o Caio completar.`};
+    if (pr.j.mergeable === false) return {ok: false, erro: 'O pedido de revisão está em conflito com o que já está no ar. Use Ajustar e peça para o Caio refazer em cima da versão atual.'};
+    const m = await gh(`/pulls/${n}/merge`, {method: 'PUT', body: {merge_method: 'merge', commit_title: `${pr.j.title} (#${n})`, commit_message: `Aprovado no escritório por ${quem}.`}});
+    if (!m.ok) return {ok: false, erro: m.status === 403 || m.status === 404 ? 'A chave do GitHub do escritório não tem permissão para fazer merge (precisa de "Contents: leitura e escrita").' : `O GitHub recusou o merge (${m.status}): ${String(m.j?.message || '').slice(0, 160)}`};
+  }
+  const pastas = [...new Set(arquivos.map(a => a.filename.split('/')[0]))], feitos = [], faltam = [];
+  for (const p of pastas) { const hook = CAIO_HOOKS[p];
+    if (!hook) { faltam.push(p); continue; }
+    try { const r = await fetch(hook, {method: 'POST', signal: AbortSignal.timeout(20000)}); (r.ok ? feitos : faltam).push(p); } catch { faltam.push(p); } }
+  console.log(`PR #${n} aprovado por ${quem}: merge ok; publicação ${feitos.join(',') || '-'}; pendente ${faltam.join(',') || '-'}`);
+  return {ok: true, publicado: !faltam.length, texto: `Merge feito no GitHub (pedido #${n}), aprovado por ${quem}.` + (feitos.length ? ` Publicação disparada no Render: ${feitos.join(', ')}. Fica no ar em poucos minutos.` : '') + (faltam.length ? ` FALTA PUBLICAR no Render: ${faltam.join(', ')} (não há gancho de publicação configurado para essa parte).` : '')};
+}
 let ghOcupado = false;
 async function tickGithub() {
   if (!CAIO_OK || ghOcupado || !notionCarregado) return;
@@ -508,6 +537,9 @@ async function tickGithub() {
       if (br.status === 404) { fim('concluida', `Analisei o repositório e não alterei nenhum arquivo. O motivo está no registro da execução: ${run.html_url}`, {revisao: 'pendente'}); continue; }
       if (!br.ok) throw new Error('ramo: HTTP ' + br.status);
       const resumo = String(br.j?.commit?.commit?.message || '').split('\n').slice(1).join('\n').trim();
+      // ramo sem nenhum arquivo alterado: o Caio não fez a mudança e deixou no resumo o que precisa saber
+      const cmp = await gh(`/compare/main...${encodeURIComponent(ramo)}`);
+      if (cmp.ok && !(cmp.j.files || []).length) { fim('concluida', resumo || 'Não alterei nada e preciso de mais informação para fazer esta mudança.', {revisao: 'pendente', pergunta: true}); continue; }
       let pr = await gh('/pulls', {method: 'POST', body: {title: ('Caio: ' + (t.titulo || 'alteração')).slice(0, 120), head: ramo, base: 'main',
         body: `Pedido feito no escritório por ${t.autor}.\n\n**Pedido**\n${String(t.texto || '').slice(0, 3000)}\n\n**O que o Caio fez**\n${resumo || '(sem resumo)'}\n\nAlteração escrita por IA: revise antes de aprovar. Registro da execução: ${run.html_url}`}});
       if (pr.status === 422) { const ja = await gh(`/pulls?state=all&head=${encodeURIComponent(CAIO_REPO.split('/')[0] + ':' + ramo)}`); pr = {ok: !!ja.j?.[0], j: ja.j?.[0] || {}, status: ja.status}; }
@@ -533,7 +565,7 @@ async function tickNuvem() {
   try {
     const codigo = CAIO_OK && f.setor === 'dev';
     const out = await anthropic({model: CHAT_MODEL, max_tokens: 4000, ...(codigo ? {tools: [CODIGO_TOOL]} : {}), messages: [{role: 'user', content: `Tarefa pedida por ${t.autor}:\n\n${t.texto}`}],
-      system: `${f.instrucoes || ''}\n\nVocê é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA do escritório virtual da empresa. Sobre você: ${f.bio} Suas atribuições: ${(f.faz || []).join('; ')}.\n\n${finDe(f)}Alinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}\n\nCOMO EXECUTAR ESTA TAREFA\n- Você está executando na nuvem, só com o que está neste texto. NÃO tem internet, arquivos, e-mail, Notion, código nem sistemas. Não diga que pesquisou, enviou, publicou, conferiu ou alterou nada.\n- Entregue o trabalho pronto para uso, em português do Brasil: o texto final (e-mail, proposta, post, resumo, roteiro, plano), não uma descrição do que faria.\n- Não invente dados, números, preços, clientes ou prazos. Onde faltar informação, deixe [entre colchetes] o que o responsável precisa preencher.\n- Sua entrega vai para a tela Aprovações. Nada sai da Venus sem um responsável aprovar.\n- Se parte da tarefa exigir acesso que você não tem aqui, faça o que der e termine com a seção "Precisa de você", listando exatamente o que falta e quem precisa fazer.\n- Sem introdução e sem despedida. Use títulos curtos e listas só quando ajudarem.`}, 150000);
+      system: `${f.instrucoes || ''}\n\nVocê é ${f.nome}, ${f.cargo} da Venus Tecnologia, um agente de IA do escritório virtual da empresa. Sobre você: ${f.bio} Suas atribuições: ${(f.faz || []).join('; ')}.\n\n${finDe(f)}Alinhado nas últimas reuniões da equipe:\n${cientes()}\n\n${ETICA}\n\nCOMO EXECUTAR ESTA TAREFA\n- Você está executando na nuvem, só com o que está neste texto. NÃO tem internet, arquivos, e-mail, Notion, código nem sistemas. Não diga que pesquisou, enviou, publicou, conferiu ou alterou nada.\n- Entregue o trabalho pronto para uso, em português do Brasil: o texto final (e-mail, proposta, post, resumo, roteiro, plano), não uma descrição do que faria.\n- Não invente dados, números, preços, clientes ou prazos, e não deixe lacunas do tipo [preencher] numa entrega.\n- Se você NÃO consegue fazer o essencial da tarefa aqui (falta um dado, uma decisão ou um acesso que você não tem), não entregue um relatório dizendo que não fez nem um pedido de confirmação. Responda SÓ com a primeira linha exatamente PRECISO DE RESPOSTA e, abaixo, no máximo 3 perguntas objetivas ou os dados exatos que faltam, dizendo de quem. Quando a resposta chegar, a tarefa volta para você com ela.\n- Sua entrega vai para a tela Aprovações. Nada sai da Venus sem um responsável aprovar.\n- Se só um detalhe secundário depender de acesso que você não tem, entregue o trabalho completo e termine com a seção "Precisa de você", com no máximo 3 itens.\n- Sem introdução e sem despedida. Use títulos curtos e listas só quando ajudarem.`}, 150000);
     const uso = codigo && (out.content || []).find(c => c.type === 'tool_use' && c.name === 'alterar_codigo' && String(c.input?.instrucoes || '').trim().length > 20);
     if (uso) {
       await dispararCodigo(t, uso.input.instrucoes);
@@ -541,6 +573,7 @@ async function tickNuvem() {
       console.log(`Nuvem: tarefa de ${f.id} enviada ao GitHub`); return;
     }
     t.resultado = (out.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n').trim().slice(0, 20000) || '(sem conteúdo)';
+    if (/^\s*PRECISO DE RESPOSTA/i.test(t.resultado)) { t.pergunta = true; t.resultado = t.resultado.replace(/^\s*PRECISO DE RESPOSTA[:.\s]*/i, '').trim() || 'O agente precisa de mais informação para fazer esta tarefa.'; }
     t.status = 'concluida'; t.revisao = 'pendente';
   } catch (e) { t.status = 'erro'; t.resultado = /credit balance/i.test(e.message) ? 'Os créditos da API acabaram.' : 'Não foi possível executar na nuvem agora: ' + e.message.slice(0, 160); console.error('Nuvem:', e.message.slice(0, 160)); }
   t.concluida = Date.now(); nuvemOcupada = false; save(); salvarTarefa(t);
@@ -553,18 +586,18 @@ function aprovacoes() {
   const it = [];
   for (const r of reunioes) for (const p of r.propostas) if (p.status === 'pendente') it.push({tipo: 'proposta', id: p.id, reuniao: r.id, func: p.func, titulo: p.titulo, texto: p.descricao, motivo: p.motivo, origem: `Proposta da reunião "${r.nome}"`, t: r.inicio});
   for (const a of agentesNovos) if (a.status === 'pendente') it.push({tipo: 'agente', id: a.id, func: (FUNC.find(f => f.setor === 'dev') || SEC).id, titulo: `Novo agente: ${a.perfil.nome}`, texto: `${a.perfil.cargo}. ${a.perfil.bio || ''}\nFaz: ${(a.perfil.faz || []).join('; ')}`, origem: `Proposto por ${a.autor}`, t: a.t});
-  for (const t of tasks) if (t.status === 'concluida' && t.revisao === 'pendente') it.push({tipo: 'entrega', id: t.id, func: t.func, titulo: t.titulo, texto: t.resultado, pedido: String(t.texto || '').slice(0, 700), origem: `Entrega de tarefa · ${t.onde === 'nuvem' ? 'feita na nuvem' : 'feita no computador'} · pedida por ${t.autor}`, t: t.concluida});
+  for (const t of tasks) if (t.status === 'concluida' && t.revisao === 'pendente') it.push({tipo: 'entrega', id: t.id, func: t.func, titulo: t.titulo, texto: t.resultado, ...(t.pergunta ? {pergunta: true} : {}), ...(t.pr ? {pr: t.pr} : {}), pedido: String(t.texto || '').slice(0, 700), origem: `Entrega de tarefa · ${t.onde === 'nuvem' ? 'feita na nuvem' : 'feita no computador'} · pedida por ${t.autor}`, t: t.concluida});
   return it.sort((a, b) => b.t - a.t);
 }
 
 async function conversar(f, user, hist) {
   const messages = hist.slice(-30).map(m => ({role: m.de === 'eu' ? 'user' : 'assistant', content: m.texto}));
   while (messages.length && messages[0].role !== 'user') messages.shift();
-  const criadas = [], propostos = []; let texto = '';
-  for (let i = 0; i < 3; i++) {
-    const out = await anthropic({model: CHAT_MODEL, max_tokens: 1200, system: personaPrompt(f, user), tools: f.coordena ? [DISTRIBUIR_TOOL()] : f.setor === 'dev' ? [...CHAT_TOOLS, AGENTE_TOOL()] : CHAT_TOOLS, messages});
+  const criadas = [], propostos = []; let texto = '', ultimoStop = '', repetidas = 0;
+  for (let i = 0; i < 4; i++) {
+    const out = await anthropic({model: CHAT_MODEL, max_tokens: 3000, system: personaPrompt(f, user), tools: f.coordena ? [DISTRIBUIR_TOOL()] : f.setor === 'dev' ? [...CHAT_TOOLS, AGENTE_TOOL()] : CHAT_TOOLS, messages});
     texto += (out.content || []).filter(c => c.type === 'text').map(c => c.text).join('');
-    const uses = (out.content || []).filter(c => c.type === 'tool_use');
+    const uses = (out.content || []).filter(c => c.type === 'tool_use'); ultimoStop = out.stop_reason;
     if (out.stop_reason !== 'tool_use' || !uses.length) break;
     messages.push({role: 'assistant', content: out.content});
     messages.push({role: 'user', content: uses.map(u => {
@@ -573,17 +606,27 @@ async function conversar(f, user, hist) {
         const feitas = [], erros = [];
         for (const x of (Array.isArray(u.input?.tarefas) ? u.input.tarefas : []).slice(0, 8)) { const alvo = byId[x?.agente], desc = String(x?.descricao || '').trim().slice(0, 8000);
           if (!alvo || alvo.coordena || desc.length < 3) { erros.push(`"${String(x?.agente)}": agente ou descrição inválidos`); continue; }
+          const igual = tarefaRecente(alvo.id, desc); if (igual) { repetidas++; feitas.push(`${alvo.nome}: "${igual.titulo}" JÁ ESTAVA na fila (não criei de novo)`); continue; }
           const t = novaTarefa(alvo.id, desc, `${user.nome || user.email} (via ${f.nome.split(' ')[0]})`); criadas.push(`${alvo.nome.split(' ')[0]}: ${t.titulo}`);
           feitas.push(`${alvo.nome}: "${t.titulo}" (${emTurno(alvo) ? 'no turno, começa em instantes' : 'fora do turno, roda quando o turno começar'})`); }
         return {type: 'tool_result', tool_use_id: u.id, is_error: !feitas.length, content: `${feitas.length ? 'Distribuído:\n' + feitas.join('\n') : 'Nada foi distribuído.'}${erros.length ? '\nNão distribuído: ' + erros.join('; ') : ''}\n${Date.now() - workerSeen < 60000 ? 'O computador da Venus está ligado e executa com acesso completo.' : 'O computador da Venus está desligado: as tarefas rodam na nuvem, só em texto.'} As entregas vão para a tela Aprovações.`};
       }
       const d = String(u.input?.descricao || '').trim().slice(0, 8000);
       if (u.name !== 'criar_tarefa' || d.length < 3) return {type: 'tool_result', tool_use_id: u.id, is_error: true, content: 'Descrição inválida.'};
+      const igual = tarefaRecente(f.id, d); if (igual) { repetidas++; return {type: 'tool_result', tool_use_id: u.id, content: `Essa tarefa já está na fila ("${igual.titulo}"). Não criei de novo. Responda ao usuário em texto.`}; }
       const t = novaTarefa(f.id, d, `${user.nome || user.email} (via conversa)`); criadas.push(t.titulo);
       return {type: 'tool_result', tool_use_id: u.id, content: `Tarefa criada na fila: "${t.titulo}". ${emTurno(f) ? 'Você está no turno.' : 'Você está fora do turno; ela roda quando o turno começar.'} ${Date.now() - workerSeen < 60000 ? '' : 'O computador da Venus está desligado: ela roda na nuvem, só em texto, e a entrega vai para a tela Aprovações.'}`};
     })});
   }
-  return {texto: texto.trim() || '(sem resposta)', criadas, propostos};
+  // A IA às vezes só usa a ferramenta e não escreve nada: a resposta nunca fica vazia.
+  if (!texto.trim()) {
+    console.error(`Conversa sem texto (${f.id}): ${ultimoStop}; tarefas ${criadas.length}`);
+    texto = criadas.length ? `Feito. ${f.coordena ? 'Distribuí' : 'Coloquei na fila'}:\n${criadas.map(c => '- ' + c).join('\n')}\nAs entregas aparecem em Aprovações.`
+      : propostos.length ? `Proposta registrada em Aprovações: ${propostos.join(', ')}.`
+      : repetidas ? 'Isso já está na fila, pedido há poucos minutos. Não criei de novo. A entrega aparece em Aprovações.'
+      : 'Não consegui montar a resposta agora. Nada foi criado nem distribuído. Pode mandar de novo?';
+  }
+  return {texto: texto.trim(), criadas, propostos};
 }
 
 /* ---------- contadores diários (fuso de Cuiabá) ---------- */
@@ -1254,9 +1297,16 @@ http.createServer(async (req, res) => {
       const t = tasks.find(t => t.id === id), quem = user.nome || user.email, obs = String(nota || '').trim().slice(0, 2000);
       if (!t || t.status !== 'concluida' || !['aprovar', 'executar', 'ajustar', 'recusar'].includes(acao)) return send(400, {erro: 'Entrega inválida'});
       if (t.revisao !== 'pendente') return send(409, {erro: 'Esta entrega já foi revisada.'});
+      if (t.pergunta && (acao === 'aprovar' || acao === 'executar')) return send(400, {erro: 'Isto é uma pergunta do agente, não um trabalho pronto. Use Responder para ele continuar, ou Recusar.'});
+      if (t.pr && acao === 'executar') {
+        let r; try { r = await publicarPR(t, quem); } catch (e) { console.error('Publicar PR:', e.message); return send(502, {erro: 'Não consegui falar com o GitHub agora. Tente de novo.'}); }
+        if (!r.ok) return send(409, {erro: r.erro});
+        Object.assign(t, {revisao: 'aprovada', revisaoPor: quem, revisaoQuando: Date.now(), execucao: r.publicado ? 'feita' : 'erro', execResultado: r.texto, execQuando: Date.now()}); if (obs) t.revisaoNota = obs;
+        save(); salvarTarefa(t); return send(200, pubTask(t));
+      }
       if (acao === 'ajustar') {
-        if (obs.length < 3) return send(400, {erro: 'Diga o que precisa mudar.'});
-        const n = novaTarefa(t.func, `${t.texto}\n\nVERSÃO ANTERIOR (refazer com o ajuste pedido)\n${String(t.resultado || '').slice(0, 6000)}\n\nAJUSTE PEDIDO por ${quem}: ${obs}`.slice(0, 15000), `${quem} (ajuste)`, t.rotina ? {rotina: t.rotina} : {});
+        if (obs.length < 3) return send(400, {erro: t.pergunta ? 'Escreva a resposta para o agente.' : 'Diga o que precisa mudar.'});
+        const n = novaTarefa(t.func, (t.pergunta ? `${t.texto}\n\nVOCÊ PERGUNTOU\n${String(t.resultado || '').slice(0, 3000)}\n\nRESPOSTA de ${quem}: ${obs}\n\nAgora faça a tarefa com essa resposta.` : `${t.texto}\n\nVERSÃO ANTERIOR (refazer com o ajuste pedido)\n${String(t.resultado || '').slice(0, 6000)}\n\nAJUSTE PEDIDO por ${quem}: ${obs}`).slice(0, 15000), `${quem} (${t.pergunta ? 'resposta' : 'ajuste'})`, t.rotina ? {rotina: t.rotina} : {});
         n.titulo = t.titulo; t.refeita = n.id; salvarTarefa(n);
       }
       if (acao === 'executar' && (!NOTION_TOKEN || !NOTION_DB)) return send(400, {erro: 'A execução depende do Notion, que não está configurado.'});

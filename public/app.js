@@ -544,7 +544,7 @@ async function openAprovacoes(){
   let j;try{const r=await fetch('/api/aprovacoes',{cache:'no-store'});if(!r.ok)throw 0;j=await r.json()}catch{if(panel==='aprovacoes')body.replaceChildren(h('p',{class:'cerr'},'Não foi possível carregar.'));return}
   if(panel!=='aprovacoes')return;body.replaceChildren();
   body.append(h('p',{class:'muted small'},'Tarefas: '+(j.computador?'o computador da Venus está ligado e executa a fila.':j.nuvem?'rodando na nuvem (só texto), porque o computador da Venus está desligado.':'paradas: falta a chave da IA.')+(j.asaas==='ok'?' Asaas: conectado, só leitura.':j.asaas==='erro'?' Asaas: não respondeu na última leitura.':j.asaas==='lendo'?' Asaas: lendo…':'')));
-  const EST={pendente:['q','Na fila do executor'],feita:['r','Executada'],erro:['e','Não executada']};
+  const EST={pendente:['q','Na fila do executor'],feita:['r','Executada'],erro:['e','Precisa de você']};
   const fim=()=>{if(!(j.execucoes||[]).length)return;body.append(h('h5',{style:'margin-top:18px'},'Depois do seu ok'),h('p',{class:'muted small'},'O executor roda de hora em hora, das 6h às 22h, e avisa no celular.'));
     j.execucoes.forEach(x=>body.append(h('div',{class:'prop apr'},h('span',{class:'tag '+(EST[x.estado]||EST.pendente)[0]},(EST[x.estado]||EST.pendente)[1]),h('b',{style:'display:block;margin-top:6px'},x.titulo),h('span',{class:'muted small'},`${nomeDe(x.func)} · aprovada por ${x.por||'?'} · ${fmtDia(x.t)}`),x.resultado?h('div',{class:'txt aberto'},x.resultado):'')))};
   if(!j.itens.length){body.append(h('p',{class:'muted'},'Nada esperando você agora.'));fim();return}
@@ -566,9 +566,21 @@ async function openAprovacoes(){
         if(nota.value.trim().length<3){nota.focus();return}e.target.disabled=true;try{await api('/api/tasks/revisao',{id:it.id,acao:'ajustar',nota:nota.value});feito(`${me.nome} pediu ajuste: ${it.titulo}`)}catch(err){e.target.disabled=false;alert(err.message)}}},'Ajustar');
       if(it.pedido)card.append(h('details',{class:'more'},h('summary',{},'Ver o pedido'),h('div',{style:'white-space:pre-wrap',class:'muted small'},it.pedido)));
       card.append(nota);
-      row.append(copiar,h('button',{class:'ghost sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'recusar'},`${me.nome} recusou a entrega: ${it.titulo}`)},'Recusar'),aj,
+      const recusar=h('button',{class:'ghost sm',onclick:go('/api/tasks/revisao',{id:it.id,acao:'recusar'},`${me.nome} recusou a entrega: ${it.titulo}`)},'Recusar');
+      if(it.pergunta){
+        // o agente não conseguiu fazer e está perguntando: aqui se responde, não se aprova
+        card.prepend(h('span',{class:'tag e',style:'margin-bottom:6px'},'O agente precisa da sua resposta'));
+        nota.hidden=false;nota.placeholder='Escreva a resposta. A tarefa volta para o agente com ela.';aj.textContent='Responder';aj.className='cta sm';
+        row.append(recusar,aj);
+      }else if(it.pr){
+        // alteração de código: aprovar aqui faz o merge e publica
+        card.append(h('p',{class:'small'},h('a',{href:it.pr,target:'_blank',rel:'noopener'},'Ver a alteração no GitHub ↗')));
+        row.append(recusar,aj,h('button',{class:'cta sm',title:'Faz o merge no GitHub e publica no Render.',onclick:e=>{if(confirm('Aprovar e publicar?\n\nO escritório faz o merge desta alteração e dispara a publicação. Vai para o ar em poucos minutos.'))go('/api/tasks/revisao',{id:it.id,acao:'executar'},`${me.nome} aprovou e publicou: ${it.titulo}`)(e)}},'Aprovar e publicar'));
+      }else{
+      row.append(copiar,recusar,aj,
         h('button',{class:'ghost sm',title:'Só marca como aprovada. Você mesmo usa o texto.',onclick:go('/api/tasks/revisao',{id:it.id,acao:'aprovar'},`${me.nome} aprovou a entrega: ${it.titulo}`)},'Aprovar'),
         j.executor?h('button',{class:'cta sm',title:'Aprova e manda executar: enviar o e-mail, fazer a pesquisa ou o que a entrega pede.',onclick:e=>{if(confirm('Aprovar e executar?\n\nO executor vai fazer o que esta entrega pede (por exemplo, enviar o e-mail aos destinatários que estão no texto). Ele roda de hora em hora.'))go('/api/tasks/revisao',{id:it.id,acao:'executar'},`${me.nome} aprovou e mandou executar: ${it.titulo}`)(e)}},'Aprovar e executar'):'');
+      }
     }
     card.append(row);body.append(card)});
   fim();
