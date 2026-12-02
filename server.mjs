@@ -955,10 +955,13 @@ async function readJSON(req, max = 8192) {
   for await (const chunk of req) { body += chunk; if (body.length > max) throw Object.assign(new Error('grande'), {code: 413}); }
   try { return JSON.parse(body || '{}'); } catch { throw Object.assign(new Error('json'), {code: 400}); }
 }
+const ESTUDIO_URL = (process.env.ESTUDIO_URL || 'https://venus-escritorio-produto.onrender.com/criar').trim();
 const titulo = s => { const l = s.trim().split('\n')[0]; return l.length > 80 ? l.slice(0, 77) + '…' : l; };
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'); let path = url.pathname, viaHub = false;
+  // o estúdio de criação de escritórios mora no serviço do produto; este endereço só leva até lá
+  if (path === '/criar' || path === '/criar/') { res.writeHead(302, {Location: ESTUDIO_URL, 'Cache-Control': 'no-store'}); return res.end(); }
   const send = (code, data, type = 'application/json; charset=utf-8', extra = {}) => {
     res.writeHead(code, {'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', ...extra});
     res.end(typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
