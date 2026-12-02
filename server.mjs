@@ -165,6 +165,14 @@ function agora(d = new Date()) {
   return {dow: DOW.indexOf(p.weekday), min: Number(p.hour) * 60 + Number(p.minute)};
 }
 const toMin = s => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
+// Turno escolhido pela empresa: dias da semana (0 = domingo) e horário, no fuso do escritório.
+function validaTurno(t) {
+  const hm = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || ''));
+  const dias = [...new Set((Array.isArray(t?.dias) ? t.dias : []).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))].sort();
+  return dias.length && hm(t?.inicio) && hm(t?.fim) ? {dias, inicio: t.inicio, fim: t.fim} : null;
+}
+// Fora do turno o agente não atende (nas empresas clientes; o escritório da própria Venus não tem essa trava).
+const foraDoAr = f => X.slug !== 'venus' && !emTurno(f);
 function emTurno(f, d) {
   const t = f.turno; if (!t) return true;
   const {dow, min} = agora(d), a = toMin(t.inicio), b = toMin(t.fim), dias = t.dias || [0, 1, 2, 3, 4, 5, 6];
@@ -278,7 +286,7 @@ function office(user) {
     funcionarios: FUNC.map(f => {
       const atual = tasks.find(t => t.func === f.id && t.status === 'andamento');
       const fila = tasks.filter(t => t.func === f.id && t.status === 'fila').length;
-      const o = {id: f.id, nome: f.nome, cargo: f.cargo, setor: f.setor, turno: turnoTexto(f.turno), bio: f.bio, faz: f.faz, hobbies: f.hobbies, aparencia: f.aparencia, modelo: f.modelo, dinamico: !!f.dinamico,
+      const o = {id: f.id, nome: f.nome, cargo: f.cargo, setor: f.setor, turno: turnoTexto(f.turno), ...(user ? {turnoDados: f.turno} : {}), bio: f.bio, faz: f.faz, hobbies: f.hobbies, aparencia: f.aparencia, modelo: f.modelo, dinamico: !!f.dinamico,
         emTurno: emTurno(f) || !!(ra && ra.participantes.includes(f.id)), trabalhando: ativos.has(f.id), emReuniao: ra && ra.participantes.includes(f.id) ? ra.participantes.indexOf(f.id) : null};
       const rot = rotinaAtual(f);
       o.rotinasHoje = agenda(f).length;
@@ -705,6 +713,7 @@ async function rota(req, res, url, path) {
       const extra = cookie ? {'Set-Cookie': cookie + (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '')} : {};
       const fora = m => send(429, {erro: m, formulario: true}, undefined, extra);
       if (!AI_KEY) return fora('A conversa está indisponível agora. Deixe seu recado que a equipe retorna.');
+      if (foraDoAr(SEC)) return fora(`Nosso atendimento funciona ${turnoTexto(SEC.turno)}. Deixe seu recado que a equipe retorna.`);
       if (v.n >= VIS_CONV) return fora('Chegamos ao limite desta conversa. Deixe seu recado que a equipe da Venus retorna.');
       if (!gasta('ip:' + ip, VIS_IP) || !gasta('visitantes', VIS_DAILY)) return fora('A recepção está com muito movimento agora. Deixe seu recado que a equipe retorna.');
       v.n++; v.msgs.push({de: 'eu', texto: txt, t: Date.now()});
@@ -784,6 +793,16 @@ async function rota(req, res, url, path) {
       if (render !== 'ok' && novo) venus.avisar({nome: user.nome || user.email, contato: user.email, empresa: EMPRESA.nome, assunto: 'Domínio próprio para cadastrar no Render', resumo: `O escritório /e/${X.slug} pediu o domínio ${novo}. Cadastre-o em Custom Domains do serviço no Render.`});
       return send(200, {ok: true, render});
     }
+    if (path === '/api/agentes/turno') {
+      const {id, turno} = await readJSON(req, 2000), f = byId[id], t = validaTurno(turno);
+      if (!f) return send(400, {erro: 'Agente inválido'});
+      if (!t) return send(400, {erro: 'Escolha pelo menos um dia e os horários de início e fim.'});
+      try { const novo = agentesNovos.find(a => a.id === id || a.perfil?.id === id);
+        if (f.dinamico && novo) novo.perfil.turno = t; else if (X.definirTurno) await X.definirTurno(f.id, t);
+      } catch (e) { console.error('Turno:', e.message); return send(502, {erro: 'Não foi possível gravar agora. Tente de novo.'}); }
+      f.turno = t; save(); console.log(`Turno de ${f.id} alterado por ${user.email}: ${turnoTexto(t)}`);
+      return send(200, {ok: true, turno: turnoTexto(t), turnoDados: t});
+    }
     if (path === '/api/agentes') {
       const {id, acao} = await readJSON(req, 512), quem = user.nome || user.email;
       if (acao === 'desligar') {
@@ -823,6 +842,7 @@ async function rota(req, res, url, path) {
       const txt = String(mensagem || '').trim();
       if (!txt || txt.length > 6000) return send(400, {erro: 'Escreva uma mensagem (até 6000 caracteres).'});
       if (!AI_KEY) return send(503, {erro: 'A conversa ainda não está ligada: falta a chave ANTHROPIC_API_KEY no Render.'});
+      if (foraDoAr(f)) return send(409, {erro: `${f.nome.split(' ')[0]} está fora do turno agora (${turnoTexto(f.turno)}). Deixe uma tarefa, que ela roda quando o turno começar, ou altere o turno no perfil.`});
       if (!chatAllowed(user.email)) return send(429, {erro: 'Limite diário de mensagens atingido.'});
       const hist = chats[key] || (chats[key] = []);
       hist.push({de: 'eu', texto: txt, t: Date.now()});
@@ -927,7 +947,7 @@ async function cadastro(req, res, url, path) {
       const funcoes = fs.length ? fs : cat.funcoes.filter(f => f.padrao);
       let base = an.normalize('NFD').replace(/[^a-zA-Z ]/g, '').trim().split(' ')[0].toLowerCase() || cat.id, sl = base, n = 2; while (slugs.has(sl)) sl = base + n++; slugs.add(sl);
       agentes.push({slug: sl, nome: an, cargo: cat.cargo, setor: cat.setor, modelo: cat.modelo, catalogo: cat.id, funcoes: funcoes.map(f => f.id),
-        turno: cat.id === 'recepcionista' ? {dias: [0, 1, 2, 3, 4, 5, 6], inicio: '06:00', fim: '22:00'} : {dias: [1, 2, 3, 4, 5, 6], inicio: '08:00', fim: '18:00'},
+        turno: validaTurno(a.turno) || (cat.id === 'recepcionista' ? {dias: [0, 1, 2, 3, 4, 5, 6], inicio: '06:00', fim: '22:00'} : {dias: [1, 2, 3, 4, 5, 6], inicio: '08:00', fim: '18:00'}),
         perfil: {bio: cat.bio, faz: funcoes.map(f => f.nome), hobbies: [], instrucoes: `Você é ${an}, ${cat.cargo} da ${nome}. Responda sempre em português do Brasil. ${cat.base}\nSuas funções:\n${funcoes.map(f => '- ' + f.instrucao).join('\n')}`}});
     }
     if (!usados.has('recepcionista')) return send(400, {erro: 'A recepcionista faz parte de todo escritório.'});

@@ -7,7 +7,7 @@ function h(tag, attrs = {}, ...kids) { const n = document.createElement(tag); fo
 let cat; try { cat = await (await fetch('/catalogo.json')).json(); } catch { stage.append(h('p', {class: 'err'}, 'Não foi possível carregar. Recarregue a página.')); return; }
 
 const d = {nome: '', sobre: '', oferece: [], whatsapp: '', slug: '', slugManual: false, logo: '', cenario: 'moderno', estilo: 'padrao',
-  agentes: Object.fromEntries(cat.agentes.map(a => [a.id, {on: !!a.obrigatorio || a.id === 'marketing', nome: a.nome, funcoes: new Set(a.funcoes.filter(f => f.padrao).map(f => f.id))}])), conta: {nome: '', email: '', senha: ''}};
+  agentes: Object.fromEntries(cat.agentes.map(a => [a.id, {on: !!a.obrigatorio || a.id === 'marketing', nome: a.nome, funcoes: new Set(a.funcoes.filter(f => f.padrao).map(f => f.id)), turno: a.id === 'recepcionista' ? {dias: new Set([0, 1, 2, 3, 4, 5, 6]), inicio: '06:00', fim: '22:00'} : {dias: new Set([1, 2, 3, 4, 5, 6]), inicio: '08:00', fim: '18:00'}}])), conta: {nome: '', email: '', senha: ''}};
 const slugDe = t => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 const primeiro = t => t.trim().split(/\s+/)[0] || '';
 const recep = cat.agentes.find(a => a.obrigatorio);
@@ -42,6 +42,7 @@ function cartaoAgente(a, k) { const s = d.agentes[a.id], card = h('div', {style:
     h('div', {class: 'acoes'}, botaoEquipe(a, pinta), h('button', {class: 'det', type: 'button', onclick: () => detalhe(a, pinta)}, 'Detalhes'))); };
   pinta(); return card; }
 let ficha = null;
+function hora(t, campo, rotulo) { const i = h('input', {type: 'time', 'aria-label': rotulo}); i.value = t[campo]; i.onchange = () => { if (/^\d\d:\d\d$/.test(i.value)) t[campo] = i.value; else i.value = t[campo]; }; return i; }
 function detalhe(a, aoMudar) { const s = d.agentes[a.id];
   const fecha = () => { if (ficha) { ficha.remove(); ficha = null; aoMudar(); } };
   const nm = h('input', {class: 'nm', type: 'text', maxlength: 40, 'aria-label': 'Nome'}); nm.value = s.nome; nm.oninput = () => { s.nome = nm.value; };
@@ -51,6 +52,10 @@ function detalhe(a, aoMudar) { const s = d.agentes[a.id];
     h('div', {}, foto(a), h('span', {class: 'cargo'}, a.cargo), nm, h('p', {}, a.bio), ultra() ? h('p', {style: 'color:#ffdf9a;font-size:13px'}, 'A imagem é um exemplo real. No ultra realista, o rosto e o figurino deste agente são criados com você.') : ''),
     h('div', {}, h('section', {}, h('h4', {}, 'O que faz'), h('p', {style: 'margin:0'}, a.detalhe)),
       h('section', {}, h('h4', {}, 'Habilidades (toque para ligar ou desligar)'), h('div', {class: 'hab'}, a.funcoes.map(f => h('button', {type: 'button', 'aria-pressed': s.funcoes.has(f.id), onclick: e => { const b = e.currentTarget; s.funcoes.has(f.id) ? s.funcoes.delete(f.id) : s.funcoes.add(f.id); b.setAttribute('aria-pressed', s.funcoes.has(f.id)); }}, f.nome)))),
+      h('section', {}, h('h4', {}, 'Horário de trabalho'),
+        h('div', {class: 'fn'}, ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((l, i) => h('button', {type: 'button', title: ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'][i], 'aria-pressed': s.turno.dias.has(i), onclick: e => { const b = e.currentTarget; s.turno.dias.has(i) && s.turno.dias.size > 1 ? s.turno.dias.delete(i) : s.turno.dias.add(i); b.setAttribute('aria-pressed', s.turno.dias.has(i)); }}, l))),
+        h('div', {class: 'hrs'}, hora(s.turno, 'inicio', 'Início'), h('span', {}, 'até'), hora(s.turno, 'fim', 'Fim')),
+        h('p', {class: 'nota'}, 'O agente fica disponível só nesse horário. Fora dele, não atende conversas nem visitantes, e as tarefas esperam o próximo turno. Turnos mais longos usam mais da franquia de IA do plano. Você pode mudar isso depois, dentro do escritório.')),
       h('section', {}, h('h4', {}, 'Limites'), h('ul', {class: 'lim'}, a.limites.map(l => h('li', {}, l)))), acoes));
   ficha = h('div', {class: 'sheetbg', onclick: e => { if (e.target === ficha) fecha(); }}, caixa); document.body.append(ficha); caixa.style.zoom = Math.min(1, (innerHeight - 40) / Math.max(1, caixa.scrollHeight)); nm.blur(); }
 addEventListener('keydown', e => { if (e.key === 'Escape' && ficha) { ficha.remove(); ficha = null; mostra(); } });
@@ -128,7 +133,7 @@ async function criar() {
   const etapas = ['Acendendo as luzes da recepção', 'Colocando o nome na parede', 'Chamando a equipe', 'Destrancando a porta'], lis = etapas.map(t => h('li', {}, t));
   stage.replaceChildren(h('div', {class: 'turn'}, h('div', {class: 'who'}, h('i', {}), 'Venus · quase lá'), h('h1', {}, 'Um instante. Estou abrindo o seu escritório.'), h('ul', {class: 'build'}, lis)));
   const corpo = {empresa: {nome: d.nome, sobre: d.sobre, oferece: d.oferece, whatsapp: d.whatsapp, slug: d.slug, cenario: d.cenario, estilo: d.estilo, logo: d.logo},
-    agentes: cat.agentes.filter(a => d.agentes[a.id].on).map(a => ({catalogo: a.id, nome: d.agentes[a.id].nome, funcoes: [...d.agentes[a.id].funcoes]})), conta: d.conta};
+    agentes: cat.agentes.filter(a => d.agentes[a.id].on).map(a => ({catalogo: a.id, nome: d.agentes[a.id].nome, funcoes: [...d.agentes[a.id].funcoes], turno: {dias: [...d.agentes[a.id].turno.dias], inicio: d.agentes[a.id].turno.inicio, fim: d.agentes[a.id].turno.fim}})), conta: d.conta};
   const pedido = fetch('/api/cadastro', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(corpo)}).then(async r => ({ok: r.ok, j: await r.json().catch(() => ({}))})).catch(() => ({ok: false, j: {}}));
   for (let i = 0; i < lis.length; i++) { lis[i].classList.add('on'); await new Promise(r => setTimeout(r, calmo ? 80 : 850)); lis[i].classList.add('ok'); veil.style.opacity = .6 - (i + 1) * .14; }
   const r = await pedido; ocupado = false;

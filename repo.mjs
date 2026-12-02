@@ -36,7 +36,7 @@ function montar(emp, usuarios, agentes, estado, extras) {
   const uso = (u, modelo) => { franquia(); gasto += custoTokens(tipoModelo(modelo), (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), u.output_tokens || 0); if (extras.uso) extras.uso(u, modelo); };
   const maxAgentes = () => Number((emp.limites || {}).agentes_max) || AGENTES_PLANO[emp.plano] || AGENTES_PLANO.essencial;
   const ativo = () => emp.status === 'ativa' && (emp.plano !== 'teste' || !emp.teste_ate || Date.now() < new Date(emp.teste_ate).getTime());
-  return {cfg, X: {slug: emp.slug, estado, limites: emp.limites || {}, dominio: () => emp.dominio || '', definirDominio: async v => { await extras.gravaDominio(v); emp.dominio = v; }, usuarios: () => lista, liberado: ativo,
+  return {cfg, X: {slug: emp.slug, estado, limites: emp.limites || {}, dominio: () => emp.dominio || '', definirDominio: async v => { await extras.gravaDominio(v); emp.dominio = v; }, definirTurno: async (ag, turno) => { if (extras.gravaTurno) await extras.gravaTurno(ag, turno); }, usuarios: () => lista, liberado: ativo,
     plano: () => ({plano: emp.plano, status: emp.status, ate: emp.teste_ate ? new Date(emp.teste_ate).getTime() : null, liberado: ativo(), ia_pct: franquia().pct, ia_acabou: franquia().estourou, agentes_max: maxAgentes()}), ...extras, franquia, uso, maxAgentes}};
 }
 
@@ -48,7 +48,7 @@ function fake(arquivo) {
     async livre(slug, email) { return {slug: !dados[slug], email: !Object.values(dados).some(e => (e.usuarios || []).some(u => u.email === email))}; },
     async criar(d) { dados[d.empresa.slug] = {empresa: d.empresa, usuarios: [{...d.usuario, papel: 'dono'}], agentes: d.agentes}; },
     async carregar(slug) { const e = dados[slug]; if (!e) return null;
-      return montar({slug, ...e.empresa}, e.usuarios || [], e.agentes || [], estados[slug] || null, {salvar: st => { estados[slug] = JSON.parse(JSON.stringify(st)); }, uso() {}, gravaDominio: async v => { if (v && Object.keys(dados).some(k => k !== slug && dados[k].empresa.dominio === v)) throw Object.assign(new Error('em uso'), {code: 'EM_USO'}); e.empresa.dominio = v; }}); }};
+      return montar({slug, ...e.empresa}, e.usuarios || [], e.agentes || [], estados[slug] || null, {salvar: st => { estados[slug] = JSON.parse(JSON.stringify(st)); }, uso() {}, gravaTurno: async (ag, turno) => { const a = (e.agentes || []).find(x => x.slug === ag); if (a) a.turno = turno; }, gravaDominio: async v => { if (v && Object.keys(dados).some(k => k !== slug && dados[k].empresa.dominio === v)) throw Object.assign(new Error('em uso'), {code: 'EM_USO'}); e.empresa.dominio = v; }}); }};
 }
 
 function neon(url) {
@@ -101,7 +101,8 @@ function neon(url) {
           for (const [t, n] of lote) await q(`insert into uso (empresa_id, dia, tipo, n) values ($1, (now() at time zone 'America/Cuiaba')::date, $2, $3) on conflict (empresa_id, dia, tipo) do update set n = uso.n + excluded.n`, [emp.id, t, n]).catch(e => console.error('Uso:', e.message)); }, 30000); };
       const salvar = st => q('insert into estado (empresa_id, dados, atualizado) values ($1, $2::jsonb, now()) on conflict (empresa_id) do update set dados = excluded.dados, atualizado = now()', [emp.id, JSON.stringify(st)]).catch(e => console.error(`Estado de ${slug}:`, e.message));
       const gravaDominio = async v => { try { await q('update empresas set dominio = $2 where id = $1', [emp.id, v || null]); } catch (e) { if (/23505|duplicate|HTTP 400/.test(e.message)) throw Object.assign(new Error('em uso'), {code: 'EM_USO'}); throw e; } };
-      return montar(emp, usuarios, agentes, est[0] ? est[0].dados : null, {salvar, uso, gravaDominio, gastoMes});
+      const gravaTurno = (ag, turno) => q('update agentes set turno = $3::jsonb where empresa_id = $1 and slug = $2', [emp.id, ag, JSON.stringify(turno)]);
+      return montar(emp, usuarios, agentes, est[0] ? est[0].dados : null, {salvar, uso, gravaDominio, gastoMes, gravaTurno});
     }};
 }
 

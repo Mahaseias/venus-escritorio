@@ -290,10 +290,22 @@ function openFicha(id){
   updateFicha(true);
   if(me&&!demo)loadTasks(id);
 }
+// Quem é da empresa escolhe os dias e o horário de cada agente. Fora do turno ele não atende.
+let editTurno=null;
+function abrirTurno(f){
+  editTurno=f.id;const t=f.turnoDados||{dias:[1,2,3,4,5],inicio:'08:00',fim:'18:00'},dias=new Set(t.dias);
+  const ini=h('input',{type:'time',value:t.inicio,'aria-label':'Início'}),fim=h('input',{type:'time',value:t.fim,'aria-label':'Fim'}),erro=h('p',{class:'cerr',style:'padding:0'});
+  const bd=['D','S','T','Q','Q','S','S'].map((l,i)=>h('button',{type:'button',class:'ghost sm','aria-pressed':dias.has(i),title:['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'][i],style:'min-width:30px;padding:4px 0'+(dias.has(i)?';background:#3a3156;color:#fff':''),onclick:e=>{dias.has(i)?dias.delete(i):dias.add(i);e.currentTarget.setAttribute('aria-pressed',dias.has(i));e.currentTarget.style.background=dias.has(i)?'#3a3156':'';e.currentTarget.style.color=dias.has(i)?'#fff':''}},l));
+  const fechar=()=>{editTurno=null;updateFicha(true)};
+  el('fstatus').replaceChildren(h('div',{style:'display:grid;gap:8px;width:100%'},h('b',{},'Turno de '+f.nome.split(' ')[0]),h('div',{style:'display:flex;gap:4px'},bd),
+    h('div',{style:'display:flex;gap:8px;align-items:center'},ini,h('span',{class:'muted'},'até'),fim),
+    h('p',{class:'muted small',style:'margin:0'},'Fora do turno o agente não atende conversas nem visitantes, e as tarefas esperam o próximo horário. Turnos mais longos deixam o agente disponível por mais tempo e tendem a usar mais da franquia de IA do seu plano. Se ela acabar antes do fim do mês, os agentes pausam até a renovação ou a mudança de plano.'),erro,
+    h('div',{style:'display:flex;gap:8px'},h('button',{class:'ghost sm',type:'button',onclick:fechar},'Cancelar'),h('button',{class:'cta sm',type:'button',onclick:async e=>{e.target.disabled=true;try{const r=await api(BASE+'/api/agentes/turno',{id:f.id,turno:{dias:[...dias],inicio:ini.value,fim:fim.value}});f.turno=r.turno;f.turnoDados=r.turnoDados;fechar()}catch(err){e.target.disabled=false;erro.textContent=err.message}}},'Salvar turno'))));
+}
 function updateFicha(full){
   const f=funcById(selected);if(!f||el('ficha').hidden||chatFor)return;
   const[cls,txt]=statusOf(f);
-  el('fstatus').replaceChildren(h('span',{class:'st'},h('span',{class:'dot '+cls}),txt),h('span',{class:'muted'},'Turno: '+f.turno));
+  if(editTurno!==f.id){editTurno=null;el('fstatus').replaceChildren(h('span',{class:'st'},h('span',{class:'dot '+cls}),txt),h('span',{class:'muted'},'Turno: '+f.turno),me&&!demo&&f.turnoDados?h('button',{class:'ghost sm',type:'button',style:'margin-left:8px',onclick:()=>abrirTurno(f)},'Alterar turno'):'')}
   const now=el('fnow');
   if(demo){now.replaceChildren(h('b',{},'Agora'),h('p',{},f.atividade||(f.trabalhando?'Trabalhando':'Sem tarefa no momento')))}
   else if(me){now.replaceChildren(h('b',{},'Agora'),h('p',{},f.atividade||(f.trabalhando?'Em uma sessão do Claude Code':'Sem tarefa no momento')),f.fila?h('p',{class:'muted small'},`${f.fila} tarefa(s) na fila`):'')}
