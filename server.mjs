@@ -270,7 +270,7 @@ function office(user) {
   return {
     recepcao: {cenario: EMPRESA.cenario || 'moderno', logo: EMPRESA.logo || '', empresa: EMPRESA.nome || '', comercial: EMPRESA.comercial || null, id: SEC.id, nome: SEC.nome, cargo: SEC.cargo, modelo: SEC.modelo, setor: SEC.setor, ia: !!AI_KEY},
     reuniao: ra ? {nome: ra.nome, participantes: ra.participantes, ate: ra.desde + REUNIAO_MIN * 60000} : null,
-    plano: X.plano ? X.plano() : null,
+    plano: X.plano && user ? X.plano() : null,   // plano e consumo só para quem é da empresa
     pendencias: {propostas: reunioes.reduce((n, r) => n + r.propostas.filter(p => p.status === 'pendente').length, agentesNovos.filter(a => a.status === 'pendente').length), recados: recados.filter(r => !r.visto).length},
     agora: Date.now(), fuso: TZ, setores: SETORES, notion: user ? (NOTION_TOKEN ? (notionOk ? 'ok' : 'erro') : 'desligado') : undefined,
     logado: user ? {nome: user.nome || user.email, email: user.email} : null, chat: user ? !!AI_KEY : undefined,
@@ -798,6 +798,7 @@ async function rota(req, res, url, path) {
       if (!a || !['aprovar', 'recusar'].includes(acao)) return send(400, {erro: 'Proposta inválida'});
       if (a.status !== 'pendente') return send(409, {erro: 'Esta proposta já foi decidida.'});
       if (acao === 'aprovar') {
+        if (X.maxAgentes && FUNC.length >= X.maxAgentes()) return send(409, {erro: `O plano atual comporta até ${X.maxAgentes()} agentes. Para contratar mais um, fale com o Comercial e mude de plano.`});
         if (FUNC.filter(f => f.setor === a.perfil.setor).length >= POR_SALA) return send(409, {erro: 'A sala desse setor já está cheia.'});
         let base = a.perfil.nome.normalize('NFD').replace(/[^a-zA-Z ]/g, '').trim().split(' ')[0].toLowerCase() || 'agente', pid = base, n = 2;
         while (byId[pid]) pid = base + n++;

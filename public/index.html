@@ -118,6 +118,9 @@ li.open .tbody{display:block}
 .cempty .big{width:84px;height:96px;border-radius:14px;background:linear-gradient(160deg,#2c2444,#1b1729);display:grid;place-items:center}
 .cempty p{margin:0}
 .cerr{color:#ffb3b3;font-size:12.5px;margin:0;padding:0 14px}
+.iaqb{display:inline-block;width:42px;height:6px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}.iaqb i{display:block;height:100%;border-radius:99px;background:#8ee6a8}
+.iaq.alerta{color:#ffd58a;border-color:#7a5b1f}.iaq.alerta .iaqb i{background:#ffc45c}.iaq.fim{color:#ffb3b3;border-color:#7a2f2f}.iaq.fim .iaqb i{background:#ff8a8a}
+.cfranq{margin:0 14px 6px;padding:8px 11px;border-radius:10px;font-size:12.5px;line-height:1.4}.cfranq.alerta{background:rgba(255,196,92,.12);color:#ffd58a;border:1px solid #7a5b1f}.cfranq.fim{background:rgba(255,138,138,.12);color:#ffb3b3;border:1px solid #7a2f2f}
 .cform{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line);align-items:flex-end}
 .cform textarea{flex:1;resize:none;background:#120f1c;border:1px solid #3a3156;border-radius:12px;color:var(--text);padding:10px 12px;font:inherit;max-height:140px}
 @media(prefers-reduced-motion:reduce){.typing i{animation:none;opacity:.6}}
@@ -214,6 +217,7 @@ dialog input{width:100%;margin-top:4px;background:#120f1c;border:1px solid #3a31
     <div class="brand"><i></i>VENUS TECNOLOGIA <span class="muted" style="letter-spacing:.08em;font-weight:500">· Escritório virtual</span></div>
     <span class="pill" role="status" id="conn"><span class="dot"></span>Conectando…</span>
     <span class="pill" id="summary">—</span>
+    <span class="pill iaq" id="iaq" hidden></span>
     <span class="pill" id="clock">--:--</span>
     <button class="ghost" id="breun">Reuniões<span class="badge" id="bprop" hidden></span></button>
     <button class="ghost" id="brec">Recados<span class="badge" id="brecn" hidden></span></button>

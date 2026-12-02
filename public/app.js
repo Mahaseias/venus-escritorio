@@ -395,6 +395,15 @@ function renderChat(){
   if(chatBusy)box.append(h('div',{class:'msg ag typing'},h('i',{}),h('i',{}),h('i',{})));
   box.scrollTop=box.scrollHeight;
 }
+// Franquia de IA do mês: mostra o consumo no topo e avisa dentro da conversa quando está acabando, como nos chats de IA.
+function franquiaTexto(){const p=real&&real.plano;if(!me||!p||p.ia_pct==null)return null;
+  if(p.ia_acabou)return{nivel:'fim',texto:'A franquia de IA deste mês acabou. Os agentes voltam no dia 1º. Para continuar agora, fale com o Comercial e mude de plano.'};
+  if(p.ia_pct>=80)return{nivel:'alerta',texto:`Você já usou ${p.ia_pct}% da franquia de IA deste mês. Em 100% os agentes pausam até o dia 1º.`};
+  return{nivel:'ok',texto:''}}
+function renderFranquia(){const p=real&&real.plano,pill=el('iaq');
+  if(pill){const f=franquiaTexto();pill.hidden=!f;if(f){pill.className='pill iaq '+f.nivel;pill.title=f.texto||'Quanto da franquia de IA do mês já foi usado';
+    pill.replaceChildren(h('span',{class:'iaqb'},h('i',{style:`width:${Math.max(4,p.ia_pct)}%`})),p.ia_acabou?'IA do mês: esgotada':`IA do mês: ${p.ia_pct}%`)}}
+  const b=el('cfranq');if(b){const f=franquiaTexto();b.hidden=!f||!f.texto;if(f&&f.texto){b.className='cfranq '+f.nivel;b.textContent=f.texto}}}
 async function openChat(id){
   if(!me){openLogin();return}
   if(demo){alert('Desligue o modo demonstração para conversar.');return}
@@ -408,7 +417,8 @@ async function openChat(id){
     h('div',{class:'chead'},h('button',{class:'ghost sm',onclick:()=>{box.classList.remove('chat');openFicha(id)}},'← Perfil'),h('div',{class:'av'},avatar(f,1.45)),h('div',{class:'who'},h('b',{},f.nome),h('span',{},f.cargo)),
       h('button',{class:'ghost sm',title:'Apagar esta conversa',onclick:async()=>{if(!confirm('Apagar a conversa com '+primeiro(f.nome)+'?'))return;await api(BASE+'/api/chat/limpar',{func:id});chatMsgs=[];renderChat()}},'Limpar'),
       h('button',{class:'x','aria-label':'Fechar',onclick:()=>{box.classList.remove('chat');openFicha(null)}},'×')),
-    h('div',{class:'cmsgs',id:'cmsgs','aria-live':'polite'}),err,form);
+    h('div',{class:'cmsgs',id:'cmsgs','aria-live':'polite'}),h('p',{id:'cfranq',hidden:true}),err,form);
+  renderFranquia();
   form.onsubmit=async e=>{e.preventDefault();const txt=ta.value.trim();if(!txt||chatBusy)return;
     err.textContent='';ta.value='';ta.style.height='';chatMsgs.push({de:'eu',texto:txt});chatBusy=true;send.disabled=true;renderChat();
     try{const r=await api(BASE+'/api/chat',{func:id,mensagem:txt});if(chatFor!==id)return;chatMsgs.push(r);if(r.tarefas)log(`${primeiro(f.nome)} colocou na fila: ${r.tarefas.join(', ')}`)}
@@ -646,7 +656,7 @@ async function poll(once){
   try{const r=await fetch(BASE+'/api/office',{cache:'no-store'});if(!r.ok)throw 0;real=await r.json();
     if(!connected&&!firstPoll)log('Conexão com o escritório restabelecida');connected=true;
     setores=real.setores;rec=real.recepcao||rec;marca();if(rec&&window.R3D)window.R3D.setModel(rec.modelo);
-    const wasMe=!!me;me=real.logado;worker=real.worker||null;renderWho();
+    const wasMe=!!me;me=real.logado;worker=real.worker||null;renderWho();renderFranquia();
     if(!me&&place==='dentro')go('rec');
     if(wasMe!==!!me&&place==='rec')openReception();
     const pd=real.pendencias||{};[['bprop',pd.propostas],['brecn',pd.recados]].forEach(([id,n])=>{el(id).hidden=!n;el(id).textContent=n||''});

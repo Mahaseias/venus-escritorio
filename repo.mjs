@@ -11,6 +11,7 @@ const SETORES = [
 // Ao atingir o teto, os agentes param até o mês virar ou o plano mudar. Dá para ajustar por empresa em limites.ia_mes_usd.
 const PRECO = {sonnet: [2, 10], haiku: [0.10, 0.50]};   // [entrada, saída]
 export const FRANQUIA_USD = {teste: 1.5, essencial: 8, equipe: 25, empresa: 60};
+export const AGENTES_PLANO = {teste: 6, essencial: 3, equipe: 6, empresa: 12};   // quantos agentes cada plano comporta
 const tipoModelo = m => /haiku/.test(m || '') ? 'haiku' : 'sonnet';
 const custoTokens = (k, entrada, saida) => (entrada * PRECO[k][0] + saida * PRECO[k][1]) / 1e6;
 const mesAtual = () => new Intl.DateTimeFormat('en-CA', {timeZone: 'America/Cuiaba', year: 'numeric', month: '2-digit'}).format(new Date());
@@ -33,9 +34,10 @@ function montar(emp, usuarios, agentes, estado, extras) {
   const franquia = () => { if (mesAtual() !== mes) { mes = mesAtual(); gasto = 0; }
     return {usado: Math.round(gasto * 1e4) / 1e4, limite: teto(), pct: Math.min(100, Math.round(gasto / teto() * 100)), estourou: gasto >= teto()}; };
   const uso = (u, modelo) => { franquia(); gasto += custoTokens(tipoModelo(modelo), (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), u.output_tokens || 0); if (extras.uso) extras.uso(u, modelo); };
+  const maxAgentes = () => Number((emp.limites || {}).agentes_max) || AGENTES_PLANO[emp.plano] || AGENTES_PLANO.essencial;
   const ativo = () => emp.status === 'ativa' && (emp.plano !== 'teste' || !emp.teste_ate || Date.now() < new Date(emp.teste_ate).getTime());
   return {cfg, X: {slug: emp.slug, estado, limites: emp.limites || {}, dominio: () => emp.dominio || '', definirDominio: async v => { await extras.gravaDominio(v); emp.dominio = v; }, usuarios: () => lista, liberado: ativo,
-    plano: () => ({plano: emp.plano, status: emp.status, ate: emp.teste_ate ? new Date(emp.teste_ate).getTime() : null, liberado: ativo(), ia_pct: franquia().pct, ia_acabou: franquia().estourou}), ...extras, franquia, uso}};
+    plano: () => ({plano: emp.plano, status: emp.status, ate: emp.teste_ate ? new Date(emp.teste_ate).getTime() : null, liberado: ativo(), ia_pct: franquia().pct, ia_acabou: franquia().estourou, agentes_max: maxAgentes()}), ...extras, franquia, uso, maxAgentes}};
 }
 
 function fake(arquivo) {
